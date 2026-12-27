@@ -1,6 +1,5 @@
-// LABEACASH API — etap 1. Sekrè: FIREBASE_SERVICE_ACCOUNT. Varyab: ALLOWED_ORIGIN
+// LABEACASH API — etap 1. Sekrè: FIREBASE_SERVICE_ACCOUNT. Varyab: ALLOWED_ORIGIN, ROOT_EMAILS, FIREBASE_API_KEY
 const PID = "labea-sa";
-const ROOTS = ["jjeffersonfaulg@gmail.com", "jefflande01@gmail.com"];
 const DB = `projects/${PID}/databases/(default)/documents`;
 const API = "https://firestore.googleapis.com/v1/";
 const enc = new TextEncoder();
@@ -33,7 +32,8 @@ async function google(env) {
   return cache.t;
 }
 
-async function whoami(req) {
+async function whoami(req, env) {
+  const roots = (env.ROOT_EMAILS || "").split(",").map(e => e.trim().toLowerCase()).filter(Boolean);
   const t = (req.headers.get("Authorization") || "").replace(/^Bearer /, "").split(".");
   must(t.length === 3, "Ou pa konekte.", 401);
   const h = part(t[0]), c = part(t[1]), now = Date.now() / 1000;
@@ -43,7 +43,7 @@ async function whoami(req) {
   must(jwk, "Kle pa jwenn.", 401);
   const key = await crypto.subtle.importKey("jwk", jwk, RSA, false, ["verify"]);
   must(await crypto.subtle.verify(RSA, key, unb64(t[2]), enc.encode(t[0] + "." + t[1])), "Siyati pa bon.", 401);
-  return { uid: c.sub, authTime: c.auth_time, root: c.email_verified === true && ROOTS.includes(c.email), email: c.email };
+  return { uid: c.sub, authTime: c.auth_time, root: c.email_verified === true && roots.includes(String(c.email || "").toLowerCase()), email: c.email };
 }
 
 const val = v => v === null ? { nullValue: null } : Number.isInteger(v) ? { integerValue: String(v) }
@@ -229,7 +229,7 @@ export default {
     try {
       const path = new URL(req.url).pathname;
       must(req.method === "POST" && Object.hasOwn(routes, path), "Route sa a pa egziste.", 404);
-      const me = await whoami(req);
+      const me = await whoami(req, env);
       must(!path.startsWith("/admin/") || me.root, "Admin Root sèlman.", 403);
       const b = await req.json();
       must(/^[\w-]{8,64}$/.test(b.requestId), "requestId obligatwa.");
