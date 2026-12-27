@@ -457,7 +457,7 @@ async function register(req, env) {
     body: JSON.stringify({ email: clean(b.email), password: b.password, returnSecureToken: true }) })).json();
   let a = await idt("signUp");
   if (a.error?.message === "EMAIL_EXISTS") a = await idt("signInWithPassword"); // ansyen kont
-  must(a.localId, "Nou pa ka kreye kont lan. Verifye imèl ak modpas la.");
+  must(a.localId, "Nou pa ka kreye kont lan. Kòd: " + (a.error?.message || "enkoni"));
   await atomic(env, async t => {
     await once(t, "lc_users/" + a.localId);
     await once(t, "lc_phones/" + phone);
