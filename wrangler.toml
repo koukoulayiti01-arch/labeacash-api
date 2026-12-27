@@ -1,0 +1,7 @@
+name = "labeacash-api"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Ranplase ak adrès sit LABEACASH la, san / nan fen
+ALLOWED_ORIGIN = "https://labeacash.netlify.app"
