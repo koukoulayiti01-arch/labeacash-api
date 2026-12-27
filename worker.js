@@ -50,7 +50,7 @@ const val = v => v === null ? { nullValue: null } : Number.isInteger(v) ? { inte
   : typeof v === "boolean" ? { booleanValue: v } : Array.isArray(v) ? { arrayValue: { values: v.map(val) } } : { stringValue: String(v) };
 const fields = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, val(v)]));
 const plain = f => Object.fromEntries(Object.entries(f || {}).map(([k, v]) =>
-  [k, "integerValue" in v ? Number(v.integerValue) : "nullValue" in v ? null : Object.values(v)[0]]));
+  [k, "integerValue" in v ? Number(v.integerValue) : "doubleValue" in v ? v.doubleValue : "nullValue" in v ? null : Object.values(v)[0]]));
 
 async function fs(env, path, body) {
   const r = await fetch(API + path, { method: "POST", body: JSON.stringify(body),
@@ -143,6 +143,8 @@ async function deposit(t, agent, client, amount, id) {
 const routes = {
   async "/transfer"(t, me, b, id) {
     const amount = cents(b.amount);
+    if (b.toPhone) b.toUid = (await t.get("lc_phones/" + String(b.toPhone).replace(/\D/g, "").slice(-8)))?.uid;
+    must(b.toUid, "Nimewo sa a pa gen kont.");
     must(b.toUid !== me.uid, "Ou pa ka voye bay tèt ou.");
     await user(t, me.uid); await user(t, b.toUid);
     const fee = await feeOf(t, "transfer", amount);
@@ -299,7 +301,7 @@ Object.assign(routes, {
     const n = Math.round(Number(b.amount) * 100);
     must(Number.isSafeInteger(n) && n, "Montan an pa bon.");
     if (b.system) { must(["labea", "micro", "koukoul"].includes(b.system), "Kont pa bon."); await wallet(t, b.system, n); }
-    else { must(["balance", "reserve", "commission", "card"].includes(b.field), "Chan pa bon."); await bump(t, b.uid, b.field, n); }
+    else { must(["balance", "reserve", "commission", "card", "cob"].includes(b.field), "Chan pa bon."); await bump(t, b.uid, b.field, n); }
     log(t, id, me, `balans ${b.system || b.field} ${G(n)}`, b.reason, b.uid || "");
     return [[b.uid, "Admin mete balans ou ajou."]];
   },
@@ -312,8 +314,8 @@ Object.assign(routes, {
     return [];
   },
   async "/link/create"(t, me, b, id) {
-    await user(t, me.uid);
-    t.set("lc_links/" + id, { uid: me.uid, name: String(b.name || "").slice(0, 80), amount: b.amount ? cents(b.amount) : 0, active: true });
+    const u = await user(t, me.uid);
+    t.set("lc_links/" + id, { uid: me.uid, owner: u.name, name: String(b.name || "").slice(0, 80), amount: b.amount ? cents(b.amount) : 0, active: true });
     return [];
   },
   async "/link/pay"(t, me, b, id) {
@@ -370,7 +372,8 @@ Object.assign(routes, {
     const u = await user(t, me.uid), m = await user(t, b.merchantUid), n = cents(b.amount);
     must(m.merchant && b.merchantUid !== me.uid, "Biznis sa a pa afilye.");
     must(!u.cardBlocked, "Kat ou bloke.");
-    const fromLoan = Math.min(u.card || 0, n), credit = n - fromLoan;
+    const fromCob = Math.min(u.cob || 0, n), fromLoan = Math.min(u.card || 0, n - fromCob), credit = n - fromCob - fromLoan;
+    add(t, "lc_users/" + me.uid, u, "cob", -fromCob);
     must((u.cardDebt || 0) + credit <= (u.cardLimit || 0), "Limit kat la pa sifi.");
     add(t, "lc_users/" + me.uid, u, "card", -fromLoan);
     if (credit) {
@@ -389,6 +392,35 @@ Object.assign(routes, {
     for (const x of await query(env, "lc_tx", "parties", "ARRAY_CONTAINS", b.uid))
       if (x.parties.every(p => p === b.uid || p === "root")) t.del(x.path);
     for (const p of ["lc_users/" + b.uid, "lc_ids/" + b.uid, "lc_phones/" + u.phone]) t.del(p);
+    return [];
+  },
+  async "/admin/coupon"(t, me, b, id) { // san frè an goud; transfè: moun k ap resevwa a jwenn ×4
+    must(["or", "diamant", "univers", "multivers"].includes(b.asset) && ["add", "remove", "transfer"].includes(b.op), "Koupon pa bon.");
+    const n = cents(b.amount), key = "c_" + b.asset;
+    await bump(t, b.uid, key, b.op === "add" ? n : -n);
+    let to = "";
+    if (b.op === "transfer") {
+      to = (await t.get("lc_phones/" + String(b.toPhone).replace(/\D/g, "").slice(-8)))?.uid;
+      must(to && to !== b.uid, "Moun k ap resevwa a pa bon.");
+      await bump(t, to, key, n * 4);
+    }
+    log(t, id, me, `koupon ${b.asset} ${b.op} ${n / 100}`, b.reason, b.uid);
+    return [[b.uid, "Koupon ou yo chanje."], [to, "Ou resevwa koupon."]];
+  },
+  async "/admin/migrate"(t, me, b, id, env) { // ansyen "agents" → lc_users, yon sèl fwa, pa imèl
+    const u = await user(t, b.uid, false);
+    if (u.migrated) return [];
+    const found = await query(env, "agents", "email", "EQUAL", u.email, 2);
+    if (found.length !== 1) return [];
+    const oldPath = found[0].path, key = "lc_migrated/" + oldPath.split("/")[1];
+    await once(t, key);
+    const old = await t.get(oldPath), c = x => Math.max(0, Math.round((Number(x) || 0) * 100));
+    const d = { migrated: true, balance: (u.balance || 0) + c(old.soldePrincipal), cob: (u.cob || 0) + c(old.soldeCOBCard) };
+    const raw = await fs(env, DB + ":batchGet", { documents: [`${DB}/${oldPath}`] });
+    const cp = raw[0].found?.fields?.coupons?.mapValue?.fields || {};
+    for (const k of ["or", "diamant", "univers", "multivers"]) d["c_" + k] = (u["c_" + k] || 0) + c(cp[k]?.integerValue ?? cp[k]?.doubleValue);
+    t.set("lc_users/" + b.uid, d); t.set(key, { uid: b.uid });
+    log(t, id, me, `migrasyon ${G(c(old.soldePrincipal))} + kat ${G(c(old.soldeCOBCard))}`, "Transfè ansyen balans", b.uid);
     return [];
   },
   async "/admin/purge"(t, me, b, id, env) { // ekspòte done yo AVAN
@@ -465,7 +497,7 @@ async function register(req, env) {
     await once(t, "lc_users/" + a.localId);
     await once(t, "lc_phones/" + phone);
     t.set("lc_phones/" + phone, { uid: a.localId });
-    t.set("lc_users/" + a.localId, { name, phone, email: clean(b.email), address: clean(b.address), nif: clean(b.nif, 30), parent: clean(b.parent),
+    t.set("lc_users/" + a.localId, { name, phone, email: clean(b.email), address: clean(b.address), nif: clean(b.nif, 30), parent: clean(b.parent), refPhone: clean(b.ref, 12),
       role: "client", status: "pending", balance: 0, reserve: 0, commission: 0, bossUid: null, createdAt: new Date().toISOString() });
     t.set("lc_ids/" + a.localId, { idPhoto: b.idPhoto, selfie: b.selfie });
   });
@@ -497,6 +529,11 @@ export default {
       const id = me.uid + "_" + b.requestId;
       const msgs = await atomic(env, async t => {
         await once(t, "lc_req/" + id);
+        if (b.phone) { // chwazi moun lan pa telefòn
+          const p = await t.get("lc_phones/" + String(b.phone).replace(/\D/g, "").slice(-8));
+          must(p, "Nimewo sa a pa gen kont.");
+          b.merchantUid ??= p.uid; b.clientUid ??= p.uid; b.toUid ??= p.uid; b.uid ??= p.uid;
+        }
         const out = await routes[path](t, me, b, id, env);
         t.set("lc_req/" + id, { path });
         return out;
