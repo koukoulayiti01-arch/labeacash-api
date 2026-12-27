@@ -21,7 +21,7 @@ async function google(env) {
   const obj = o => b64u(enc.encode(JSON.stringify(o)));
   const unsigned = obj({ alg: "RS256", typ: "JWT" }) + "." + obj({
     iss: sa.client_email, aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600,
-    scope: "https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging"
+    scope: "https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/identitytoolkit"
   });
   const sig = await crypto.subtle.sign(RSA, key, enc.encode(unsigned));
   const r = await fetch("https://oauth2.googleapis.com/token", { method: "POST", body: new URLSearchParams({
@@ -455,7 +455,10 @@ async function register(req, env) {
   const idt = async method => (await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${env.FIREBASE_API_KEY}`, {
     method: "POST", headers: { "Content-Type": "application/json", Referer: env.ALLOWED_ORIGIN + "/" },
     body: JSON.stringify({ email: clean(b.email), password: b.password, returnSecureToken: true }) })).json();
-  let a = await idt("signUp");
+  // Kreye kont lan ak dwa admin (enskripsyon piblik ka rete fèmen)
+  let a = await (await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${PID}/accounts`, {
+    method: "POST", headers: { Authorization: "Bearer " + await google(env), "Content-Type": "application/json" },
+    body: JSON.stringify({ email: clean(b.email), password: b.password }) })).json();
   if (a.error?.message === "EMAIL_EXISTS") a = await idt("signInWithPassword"); // ansyen kont
   must(a.localId, "Nou pa ka kreye kont lan. Kòd: " + (a.error?.message || "enkoni"));
   await atomic(env, async t => {
