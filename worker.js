@@ -183,6 +183,7 @@ const routes = {
     return payWalletTo(t, me, b.toUid, b.amount, "transfer", "transfer", id, false);
   },
   async "/qr/pay"(t, me, b, id) {
+    fresh(me);
     if (b.toPhone) b.toUid = (await t.get("lc_phones/" + String(b.toPhone).replace(/\D/g, "").slice(-8)))?.uid;
     return payWalletTo(t, me, b.toUid, b.amount, "qr", "qr_payment", id, true);
   },
@@ -370,6 +371,7 @@ Object.assign(routes, {
     return [];
   },
   async "/link/pay"(t, me, b, id) {
+    fresh(me); // modpas fèk konfime
     const l = await doc(t, "lc_links/" + safe(b.linkId));
     must(l.active, "Lyen sa a fèmen.");
     const feeType = l.payType === "couponLink" ? "couponLink" : "simpleLink";
