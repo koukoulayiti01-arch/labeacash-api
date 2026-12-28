@@ -1,10 +1,11 @@
 name = "labeacash-api"
 main = "worker.js"
+assets = { directory = "./public" }
 compatibility_date = "2026-12-01"
 
 [vars]
-ALLOWED_ORIGIN = "https://labeacash.netlify.app"
-ALLOWED_ORIGINS = "https://labeacash.netlify.app"
+ALLOWED_ORIGINS = "https://labeacash.netlify.app,https://labeacash-api.labeabiznis.workers.dev"
+ALLOWED_ORIGIN = "https://labeacash-api.labeabiznis.workers.dev"
 ROOT_EMAILS = "jjeffersonfaulg@gmail.com,jefflande01@gmail.com"
 FIREBASE_API_KEY = "AIzaSyClPCzSdx1hmgPkHEEgDBVY_5dP0EVUn_k"
 
