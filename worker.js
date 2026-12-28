@@ -64,7 +64,7 @@ async function fs(env, path, body) {
 async function atomic(env, work) {
   for (let i = 0; i < 4; i++) {
     const { transaction } = await fs(env, DB + ":beginTransaction", {});
-    const writes = [], docs = {};
+    const writes = new Map(), docs = {};
     const t = {
       async get(p) {
         if (!(p in docs)) {
@@ -73,14 +73,15 @@ async function atomic(env, work) {
         }
         return docs[p];
       },
-      del(p) { docs[p] = null; writes.push({ delete: `${DB}/${p}` }); },
+      del(p) { docs[p] = null; writes.set(p, { delete: `${DB}/${p}` }); },
       set(p, data) {
-        docs[p] = { ...docs[p], ...data };
-        writes.push({ update: { name: `${DB}/${p}`, fields: fields(data) }, updateMask: { fieldPaths: Object.keys(data) } });
+        docs[p] = { ...(docs[p] || {}), ...data };
+        // Yon sèl write pa dokiman, menm lè plizyè balans/champ chanje ansanm.
+        writes.set(p, { update: { name: `${DB}/${p}`, fields: fields(docs[p]) }, updateMask: { fieldPaths: Object.keys(docs[p]) } });
       }
     };
     const out = await work(t);
-    try { await fs(env, DB + ":commit", { writes, transaction }); return out; }
+    try { await fs(env, DB + ":commit", { writes: [...writes.values()], transaction }); return out; }
     catch (e) { if (e.status !== 409) throw e; }
   }
   throw new Fail("Sistèm nan okipe, eseye ankò.", 409);
@@ -108,18 +109,41 @@ async function feeOf(t, type, amount) {
   // pct: valè a an santyèm pousan (200 = 2%). fixed: an santim
   return r[type + "Mode"] === "fixed" ? r[type + "Value"] : Math.round(amount * r[type + "Value"] / 10000);
 }
-async function share(t, fee, agentUid) {
-  if (!agentUid) { // pa gen ajan: 40% LABEA, 60% mikwokredi
-    const l = Math.round(fee * 0.4);
-    await wallet(t, "labea", l); await wallet(t, "micro", fee - l); return;
+async function share(t, fee, agentUid, customerUid = null) {
+  const cfg = (await t.get("lc_config/shares")) || {};
+  const pct = (key, fallback) => Number.isInteger(cfg[key]) ? cfg[key] : fallback; // basis points
+  let l = 0, m = 0, agentPart = 0, bossPart = 0;
+  if (!agentUid) {
+    l = Math.round(fee * pct("noAgentLabea", 4000) / 10000);
+    m = fee - l;
+  } else {
+    const a = await user(t, agentUid, false);
+    l = Math.round(fee * pct("withAgentLabea", 1000) / 10000);
+    m = Math.round(fee * pct("withAgentMicro", 3000) / 10000);
+    const agentPool = fee - l - m;
+    if (a.bossUid) {
+      bossPart = Math.round(agentPool * pct("bossFromAgentPool", 3333) / 10000);
+      agentPart = agentPool - bossPart;
+    } else agentPart = agentPool;
   }
-  const a = await user(t, agentUid, false);
-  const l = Math.round(fee * 0.1), m = Math.round(fee * 0.3), rest = fee - l - m;
-  const boss = a.bossUid ? Math.round(rest / 3) : 0; // 40% ajan + 20% boss
-  await wallet(t, "labea", l); await wallet(t, "micro", m);
-  await bump(t, agentUid, "commission", rest - boss);
-  if (boss) await bump(t, a.bossUid, "commission", boss);
+  let referralPart = 0;
+  if (customerUid) {
+    const customer = await user(t, customerUid, false);
+    if (customer.referralUid && m > 0) {
+      referralPart = Math.floor(m / 2);
+      await bump(t, customer.referralUid, "balance", referralPart);
+      m -= referralPart;
+    }
+  }
+  await wallet(t, "labea", l);
+  await wallet(t, "micro", m);
+  if (agentPart) await bump(t, agentUid, "commission", agentPart);
+  if (bossPart) {
+    const a = await user(t, agentUid, false);
+    await bump(t, a.bossUid, "commission", bossPart);
+  }
 }
+
 const record = (t, id, data) => t.set("lc_tx/" + id, { ...data, at: new Date().toISOString() });
 const G = c => (c / 100).toFixed(2) + " G";
 const once = async (t, path) => must(!(await t.get(path)), "Operasyon sa a fèt deja.", 409);
@@ -136,23 +160,31 @@ async function deposit(t, agent, client, amount, id) {
   await user(t, client);
   if (agent) await bump(t, agent, "reserve", -amount);
   await bump(t, client, "balance", amount - fee);
-  await share(t, fee, agent);
+  await share(t, fee, agent, client);
   record(t, id, { type: "deposit", parties: [client, agent || "root"], amount, fee });
+}
+
+async function payWalletTo(t, me, recipientUid, amountInput, feeType, txType, id, requireMerchant = false) {
+  const amount = cents(amountInput);
+  must(recipientUid && recipientUid !== me.uid, "Destinatè a pa valab.");
+  await user(t, me.uid); const recipient = await user(t, recipientUid);
+  if (requireMerchant) must(recipient.merchant === true, "QR sa a pa pou yon biznis afilye.", 403);
+  const fee = await feeOf(t, feeType, amount);
+  await bump(t, me.uid, "balance", -amount - fee);
+  await bump(t, recipientUid, "balance", amount);
+  await share(t, fee, null, me.uid);
+  record(t, id, { type: txType, parties: [me.uid, recipientUid], amount, fee, feeType });
+  return [[me.uid, `Peman ${G(amount)} fèt. Frè: ${G(fee)}.`], [recipientUid, `Ou resevwa peman ${G(amount)}.`]];
 }
 
 const routes = {
   async "/transfer"(t, me, b, id) {
-    const amount = cents(b.amount);
     if (b.toPhone) b.toUid = (await t.get("lc_phones/" + String(b.toPhone).replace(/\D/g, "").slice(-8)))?.uid;
-    must(b.toUid, "Nimewo sa a pa gen kont.");
-    must(b.toUid !== me.uid, "Ou pa ka voye bay tèt ou.");
-    await user(t, me.uid); await user(t, b.toUid);
-    const fee = await feeOf(t, "transfer", amount);
-    await bump(t, me.uid, "balance", -amount - fee);
-    await bump(t, b.toUid, "balance", amount);
-    await share(t, fee, null);
-    record(t, id, { type: "transfer", parties: [me.uid, b.toUid], amount, fee });
-    return [[me.uid, `Ou voye ${G(amount)}. Frè: ${G(fee)}.`], [b.toUid, `Ou resevwa ${G(amount)}.`]];
+    return payWalletTo(t, me, b.toUid, b.amount, "transfer", "transfer", id, false);
+  },
+  async "/qr/pay"(t, me, b, id) {
+    if (b.toPhone) b.toUid = (await t.get("lc_phones/" + String(b.toPhone).replace(/\D/g, "").slice(-8)))?.uid;
+    return payWalletTo(t, me, b.toUid, b.amount, "qr", "qr_payment", id, true);
   },
   async "/agent/deposit"(t, me, b, id) {
     const agent = await staff(t, me);
@@ -175,14 +207,14 @@ const routes = {
     const fee = await feeOf(t, "withdraw", op.amount);
     await bump(t, me.uid, "balance", -op.amount - fee);
     if (op.agentUid) await bump(t, op.agentUid, "reserve", op.amount);
-    await share(t, fee, op.agentUid);
+    await share(t, fee, op.agentUid, me.uid);
     t.set(path, { status: "done" });
     record(t, path.split("/")[1], { type: "withdraw", parties: [me.uid, op.agentUid || "root"], amount: op.amount, fee });
     return [[me.uid, `Retrè ${G(op.amount)} fèt. Frè: ${G(fee)}.`], [op.agentUid, `Retrè ${G(op.amount)} konfime. Bay kliyan an kach la.`]];
   },
   async "/admin/reserve"(t, me, b, id) { // amount negatif = retire
     const n = Math.round(Number(b.amount) * 100);
-    must(Number.isSafeInteger(n) && n !== 0 && b.reason, "Montan ak rezon obligatwa.");
+    must(Number.isSafeInteger(n) && n !== 0, "Montan an pa bon.");
     await bump(t, b.agentUid, "reserve", n);
     record(t, id, { type: "reserve", parties: [b.agentUid], amount: n, reason: b.reason, by: me.email });
     return [[b.agentUid, `Rezèv ou ${n > 0 ? "ogmante" : "bese"} ${G(Math.abs(n))}.`]];
@@ -204,11 +236,26 @@ const routes = {
     t.set("lc_log/" + id, { uid: b.uid, change: JSON.stringify(d), reason: b.reason, by: me.email, at: new Date().toISOString() });
     return [[b.uid, "Admin mete kont ou ajou."]];
   },
-  async "/admin/fees"(t, me, b) {
-    must(["transfer", "deposit", "withdraw"].includes(b.type) && ["pct", "fixed"].includes(b.mode), "Done yo pa bon.");
+  async "/admin/fees"(t, me, b, id) {
+    must(["transfer", "deposit", "withdraw", "qr", "simpleLink", "couponLink"].includes(b.type) && ["pct", "fixed"].includes(b.mode), "Done yo pa bon.");
     const v = Math.round(Number(b.value) * 100);
-    must(v >= 0 && (b.mode !== "pct" || v <= 10000), "Valè a pa bon.");
+    must(Number.isSafeInteger(v) && v >= 0 && (b.mode !== "pct" || v <= 10000), "Valè a pa bon.");
     t.set("lc_config/fees", { [b.type + "Mode"]: b.mode, [b.type + "Value"]: v });
+    log(t, id, me, `Frè ${b.type}: ${b.mode} ${b.value}`, b.reason || "");
+    return [];
+  },
+  async "/admin/shares"(t, me, b, id) {
+    const keys = ["noAgentLabea", "withAgentLabea", "withAgentMicro", "bossFromAgentPool"];
+    const d = {};
+    for (const k of keys) if (k in b) { const v = Math.round(Number(b[k]) * 100); must(Number.isInteger(v) && v >= 0 && v <= 10000, "Pousantaj pataj la pa bon."); d[k] = v; }
+    must(Object.keys(d).length > 0, "Pa gen pousantaj pou modifye.");
+    const old = (await t.get("lc_config/shares")) || {};
+    const merged = { ...old, ...d };
+    must((merged.noAgentLabea ?? 4000) <= 10000, "Pati LABEA san ajan pa ka depase 100%.");
+    must((merged.withAgentLabea ?? 1000) + (merged.withAgentMicro ?? 3000) <= 10000, "LABEA ak Mikwokredi pa ka depase 100%; rès la se pati ajan an.");
+    must((merged.bossFromAgentPool ?? 3333) <= 10000, "Pati ajan bòs la pa ka depase 100% pati ajan an.");
+    t.set("lc_config/shares", { ...merged, updatedAt: now(), updatedBy: me.email });
+    log(t, id, me, "Modifye distribisyon frè", b.reason || JSON.stringify(d));
     return [];
   },
   async "/token"(t, me, b) {
@@ -224,7 +271,7 @@ const need = (v, m) => { must(v, m); return v; };
 const safe = v => need(String(v || "").replace(/[^\w-]/g, ""), "ID manke.");
 const fresh = me => must(Date.now() / 1000 - me.authTime < 120, "Antre modpas ou ankò.", 401);
 const doc = async (t, p) => need(await t.get(p), "Dosye a pa jwenn.");
-const log = (t, id, me, action, reason, uid = "") => t.set("lc_log/" + id, { action, reason: need(reason, "Rezon an obligatwa."), uid, by: me.email, at: now() });
+const log = (t, id, me, action, reason = "", uid = "") => t.set("lc_log/" + id, { action, reason: String(reason || "").slice(0, 500), uid, by: me.email, at: now() });
 async function query(env, coll, field, op, value, limit = 200) {
   const r = await fs(env, DB + ":runQuery", { structuredQuery: { from: [{ collectionId: coll }], limit,
     where: { fieldFilter: { field: { fieldPath: field }, op, value: val(value) } } } });
@@ -254,6 +301,7 @@ Object.assign(routes, {
   async "/cash/request"(t, me, b, id) { // depo/retrè san ajan
     const u = await user(t, me.uid), amount = cents(b.amount), kind = b.kind === "withdraw" ? "withdraw" : "deposit";
     must(["moncash", "natcash", "zelle", "bank"].includes(b.method), "Mwayen an pa bon.");
+    if (b.method === "bank") must(String(b.bankName || "").trim(), "Non bank lan obligatwa.");
     const fee = await feeOf(t, kind, amount);
     if (kind === "deposit") {
       must(fee < amount && String(b.proof).startsWith("data:image/jpeg") && b.proof.length < 400000, "Screenshot la manke.");
@@ -261,7 +309,7 @@ Object.assign(routes, {
       await once(t, "lc_refs/" + ref); t.set("lc_refs/" + ref, { id });
       t.set("lc_proofs/" + id, { uid: me.uid, proof: b.proof });
     } else { fresh(me); need(b.account, "Nimewo kont lan manke."); add(t, "lc_users/" + me.uid, u, "balance", -amount - fee); }
-    t.set("lc_cash/" + id, { uid: me.uid, kind, method: b.method, amount, fee, account: String(b.account || ""), ref: String(b.ref || ""), status: "pending", at: now() });
+    t.set("lc_cash/" + id, { uid: me.uid, kind, method: b.method, amount, fee, account: String(b.account || ""), bankName: String(b.bankName || ""), ref: String(b.ref || ""), status: "pending", at: now() });
     return [];
   },
   async "/admin/cash"(t, me, b, id) {
@@ -269,7 +317,7 @@ Object.assign(routes, {
     must(c.status === "pending", "Deja trete.");
     if (c.kind === "deposit" && b.approve) await bump(t, c.uid, "balance", c.amount - c.fee);
     if (c.kind === "withdraw" && !b.approve) await bump(t, c.uid, "balance", c.amount + c.fee);
-    if (b.approve) { await share(t, c.fee, null); record(t, id, { type: c.kind, parties: [c.uid, "root"], amount: c.amount, fee: c.fee }); }
+    if (b.approve) { await share(t, c.fee, null, c.uid); record(t, id, { type: c.kind, parties: [c.uid, "root"], amount: c.amount, fee: c.fee }); }
     t.set(p, { status: b.approve ? "done" : "refused" });
     log(t, id, me, c.kind + (b.approve ? " apwouve" : " refize"), b.reason, c.uid);
     return [[c.uid, `Demann ${c.kind === "deposit" ? "depo" : "retrè"} ${G(c.amount)} ${b.approve ? "apwouve" : "refize"}.`]];
@@ -315,13 +363,19 @@ Object.assign(routes, {
   },
   async "/link/create"(t, me, b, id) {
     const u = await user(t, me.uid);
-    t.set("lc_links/" + id, { uid: me.uid, owner: u.name, name: String(b.name || "").slice(0, 80), amount: b.amount ? cents(b.amount) : 0, active: true });
+    const payType = ["simpleLink", "couponLink"].includes(b.payType) ? b.payType : "simpleLink";
+    const coupons = Array.isArray(b.coupons) ? b.coupons.map(x => String(x).slice(0, 40)).slice(0, 20) : [];
+    if (payType === "couponLink") must(coupons.length > 0, "Chwazi omwen yon koupon pou lyen sa a.");
+    t.set("lc_links/" + id, { uid: me.uid, owner: u.name, name: String(b.name || "").slice(0, 80), amount: b.amount ? cents(b.amount) : 0, payType, coupons, active: true });
     return [];
   },
   async "/link/pay"(t, me, b, id) {
     const l = await doc(t, "lc_links/" + safe(b.linkId));
     must(l.active, "Lyen sa a fèmen.");
-    return routes["/transfer"](t, me, { toUid: l.uid, amount: l.amount ? l.amount / 100 : b.amount }, id);
+    const feeType = l.payType === "couponLink" ? "couponLink" : "simpleLink";
+    // Peman koupon yo toujou pase nan wallet nòmal; koupon yo pa tounen lajan kach.
+    // Kredi koupon an rete yon etap separe jiskaske modil mache koupon an aktive.
+    return payWalletTo(t, me, l.uid, l.amount ? l.amount / 100 : b.amount, feeType, feeType === "couponLink" ? "coupon_link_payment" : "link_payment", id, false);
   },
   async "/request/create"(t, me, b, id) {
     const u = await user(t, me.uid, false);
@@ -392,6 +446,7 @@ Object.assign(routes, {
     for (const x of await query(env, "lc_tx", "parties", "ARRAY_CONTAINS", b.uid))
       if (x.parties.every(p => p === b.uid || p === "root")) t.del(x.path);
     for (const p of ["lc_users/" + b.uid, "lc_ids/" + b.uid, "lc_phones/" + u.phone]) t.del(p);
+    if (u.nif) t.del("lc_nifs/" + String(u.nif).replace(/\s/g, "").toUpperCase());
     return [];
   },
   async "/admin/coupon"(t, me, b, id) { // san frè an goud; transfè: moun k ap resevwa a jwenn ×4
@@ -462,7 +517,9 @@ async function notify(env, list) {
     const token = await atomic(env, async t => (await t.get("lc_users/" + uid))?.fcmToken);
     if (token) await fetch(`https://fcm.googleapis.com/v1/projects/${PID}/messages:send`, {
       method: "POST", headers: { Authorization: "Bearer " + await google(env), "Content-Type": "application/json" },
-      body: JSON.stringify({ message: { token, notification: { title: "LABEACASH", body: text } } })
+      body: JSON.stringify({ message: { token, notification: { title: "LABEACASH", body: text, image: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png" },
+        webpush: { notification: { icon: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png", badge: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png", image: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png" } },
+        android: { notification: { image: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png" } } } })
     });
   }
 }
@@ -474,7 +531,7 @@ async function register(req, env) {
     body: new URLSearchParams({ secret: env.TURNSTILE_SECRET, response: String(b.captcha), remoteip: ip }) })).json();
   must(check.success, "Verifikasyon sekirite a echwe.", 403);
   const clean = (v, n = 120) => String(v || "").trim().slice(0, n);
-  const phone = clean(b.phone).replace(/\D/g, "").slice(-8), name = clean(b.name);
+  const phone = clean(b.phone).replace(/\D/g, "").slice(-8), name = clean(b.name), nif = clean(b.nif, 30).replace(/\s/g, "").toUpperCase();
   must(name && phone.length === 8 && clean(b.password, 100).length >= 8, "Non, telefòn (8 chif) ak modpas (8 karaktè) obligatwa.");
   for (const p of [b.idPhoto, b.selfie]) must(typeof p === "string" && p.startsWith("data:image/jpeg") && p.length < 400000, "Foto a manke oswa li twò gwo.");
   const hash = b64u(await crypto.subtle.digest("SHA-256", enc.encode(ip + new Date().toISOString().slice(0, 10))));
@@ -482,6 +539,7 @@ async function register(req, env) {
     const r = await t.get("lc_rate/" + hash);
     must((r?.n || 0) < 3, "Twòp demann. Eseye demen.", 429);
     must(!(await t.get("lc_phones/" + phone)), "Nimewo sa a deja enskri.", 409);
+    if (nif) must(!(await t.get("lc_nifs/" + nif)), "NIF sa a deja itilize sou yon lòt kont.", 409);
     t.set("lc_rate/" + hash, { n: (r?.n || 0) + 1 });
   });
   const idt = async method => (await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${env.FIREBASE_API_KEY}`, {
@@ -497,7 +555,10 @@ async function register(req, env) {
     await once(t, "lc_users/" + a.localId);
     await once(t, "lc_phones/" + phone);
     t.set("lc_phones/" + phone, { uid: a.localId });
-    t.set("lc_users/" + a.localId, { name, phone, email: clean(b.email), address: clean(b.address), nif: clean(b.nif, 30), parent: clean(b.parent), refPhone: clean(b.ref, 12),
+    if (nif) t.set("lc_nifs/" + nif, { uid: a.localId });
+    const refPhone = clean(b.ref, 12).replace(/\D/g, "").slice(-8);
+    const refRecord = refPhone ? await t.get("lc_phones/" + refPhone) : null;
+    t.set("lc_users/" + a.localId, { name, phone, email: clean(b.email), address: clean(b.address), nif, parent: clean(b.parent), refPhone, referralUid: refRecord?.uid && refRecord.uid !== a.localId ? refRecord.uid : null,
       role: "client", status: "pending", balance: 0, reserve: 0, commission: 0, bossUid: null, createdAt: new Date().toISOString() });
     t.set("lc_ids/" + a.localId, { idPhoto: b.idPhoto, selfie: b.selfie });
   });
