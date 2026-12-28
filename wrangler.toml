@@ -4,7 +4,7 @@ assets = { directory = "./public" }
 compatibility_date = "2026-12-01"
 
 [vars]
-ALLOWED_ORIGIN = "https://labeacash-api.labeabiznis.workers.dev"
+ALLOWED_ORIGIN = "https://labeacash.netlify.app"
 ROOT_EMAILS = "jjeffersonfaulg@gmail.com,jefflande01@gmail.com"
 FIREBASE_API_KEY = "AIzaSyClPCzSdx1hmgPkHEEgDBVY_5dP0EVUn_k"
 
