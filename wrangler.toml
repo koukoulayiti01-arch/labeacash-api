@@ -1,6 +1,5 @@
 name = "labeacash-api"
 main = "worker.js"
-assets = { directory = "./public" }
 compatibility_date = "2026-12-01"
 
 [vars]
