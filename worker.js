@@ -697,7 +697,7 @@ export default {
         return reply({ ok: true, message: "Demann ou resevwa, n ap chèche." });
       }
       if (req.method === "POST" && path === "/register") { await register(req, env); return reply({ ok: true }); }
-      must(req.method === "POST" && Object.hasOwn(routes, path), "Route sa a pa egziste.", 404);
+      must(req.method === "POST" && Object.hasOwn(routes, path), "Route sa a pa egziste: " + path, 404);
       const me = await whoami(req, env);
       must(!path.startsWith("/admin/") || me.root, "Admin Root sèlman.", 403);
       const b = await req.json();
