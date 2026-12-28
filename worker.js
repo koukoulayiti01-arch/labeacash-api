@@ -1,4 +1,4 @@
-// LABEACASH API — etap 1. Sekrè: FIREBASE_SERVICE_ACCOUNT. Sekrè: TURNSTILE_SECRET. Varyab: ALLOWED_ORIGIN, ROOT_EMAILS, FIREBASE_API_KEY
+// LABEACASH API v3.1 — CORS allowlist + pi bon jesyon erè. Sekrè: FIREBASE_SERVICE_ACCOUNT, TURNSTILE_SECRET. Varyab: ALLOWED_ORIGINS, ALLOWED_ORIGIN, ROOT_EMAILS, FIREBASE_API_KEY
 const PID = "labea-sa";
 const DB = `projects/${PID}/databases/(default)/documents`;
 const API = "https://firestore.googleapis.com/v1/";
@@ -485,7 +485,7 @@ async function register(req, env) {
     t.set("lc_rate/" + hash, { n: (r?.n || 0) + 1 });
   });
   const idt = async method => (await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${env.FIREBASE_API_KEY}`, {
-    method: "POST", headers: { "Content-Type": "application/json", Referer: env.ALLOWED_ORIGIN + "/" },
+    method: "POST", headers: { "Content-Type": "application/json", Referer: ((env.ALLOWED_ORIGINS || env.ALLOWED_ORIGIN || "").split(",")[0].trim() || "https://labeacash.netlify.app") + "/" },
     body: JSON.stringify({ email: clean(b.email), password: b.password, returnSecureToken: true }) })).json();
   // Kreye kont lan ak dwa admin (enskripsyon piblik ka rete fèmen)
   let a = await (await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${PID}/accounts`, {
@@ -506,8 +506,24 @@ async function register(req, env) {
 export default {
   async scheduled(event, env, ctx) { ctx.waitUntil(daily(env)); },
   async fetch(req, env, ctx) {
-    const cors = { "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "null", "Access-Control-Allow-Headers": "Content-Type,Authorization", "Access-Control-Allow-Methods": "POST,OPTIONS" };
-    const reply = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
+    // CORS: aksepte sèlman domèn frontend ki nan ALLOWED_ORIGINS.
+    // Pa janm retounen yon wildcard; orijin lan dwe koresponn egzakteman.
+    const origin = req.headers.get("Origin") || "";
+    const allowedOrigins = String(env.ALLOWED_ORIGINS || env.ALLOWED_ORIGIN || "")
+      .split(",").map(x => x.trim()).filter(Boolean);
+    const originAllowed = !origin || allowedOrigins.includes(origin);
+    const cors = {
+      "Access-Control-Allow-Headers": "Content-Type,Authorization",
+      "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+      "Access-Control-Max-Age": "86400",
+      "Vary": "Origin"
+    };
+    if (origin && originAllowed) cors["Access-Control-Allow-Origin"] = origin;
+    const reply = (d, s = 200) => new Response(JSON.stringify(d), {
+      status: s,
+      headers: { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }
+    });
+    if (!originAllowed) return reply({ ok: false, message: "Orijin sa a pa otorize pou itilize LABEACASH API." }, 403);
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     try {
       const path = new URL(req.url).pathname;
