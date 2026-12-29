@@ -259,6 +259,13 @@ const routes = {
     log(t, id, me, "Modifye distribisyon frè", b.reason || JSON.stringify(d));
     return [];
   },
+  async "/profile/photo"(t, me, b) {
+    const url = String(b.url || "");
+    must(!url || (url.length < 300 && /^https:\/\/i\.postimg\.cc\/[\w.\/-]+$/.test(url)), "Sèvi ak yon 'Direct link' https://i.postimg.cc/...");
+    await user(t, me.uid, false);
+    t.set("lc_users/" + me.uid, { photo: url });
+    return [];
+  },
   async "/token"(t, me, b) {
     await user(t, me.uid, false);
     t.set("lc_users/" + me.uid, { fcmToken: String(b.token || "").slice(0, 500) });
@@ -521,6 +528,20 @@ async function ranking(env, a) {
   return (await query(env, "lc_users", "c_" + a, "GREATER_THAN", 0, 1000)).sort((x, y) => y["c_" + a] - x["c_" + a])
     .map((u, i) => ({ rank: i + 1, uid: u.path.split("/")[1], name: u.name, coupons: u["c_" + a] / 100 }));
 }
+// reserved = koupon vandè a te deja retire
+async function couponSale(t, buyer, seller, asset, units, price, id, state, reserved) {
+  const m = state || await market(t), cfg = await t.get("lc_config/fees");
+  const fee = Number.isInteger(cfg?.couponMarketValue) ? await feeOf(t, "couponMarket", price) : 0, lab = Math.round(fee / 2);
+  await bump(t, buyer, "balance", -price - fee); await bump(t, seller, "balance", price);
+  if (!reserved) await bump(t, seller, "c_" + asset, -units);
+  await bump(t, buyer, "c_" + asset, units * 4);
+  const ref = (await t.get("lc_users/" + buyer)).referralUid, bonus = ref && (await t.get("lc_users/" + ref)) ? Math.floor(lab / 2) : 0;
+  if (bonus) await bump(t, ref, "balance", bonus);
+  await wallet(t, "labea", lab - bonus);
+  t.set("lc_market/state", { ["pool_" + asset]: (m["pool_" + asset] || 0) + fee - lab });
+  record(t, id, { type: "coupon_sale", parties: [buyer, seller], amount: price, fee });
+  return fee;
+}
 async function view(env, me) {
   const get = async p => { const [r] = await fs(env, DB + ":batchGet", { documents: [`${DB}/${p}`] }); return r.found ? plain(r.found.fields) : {}; };
   const s = await get("lc_market/state"), prices = await get("lc_config/coupon_prices"), u = await get("lc_users/" + me.uid);
@@ -530,7 +551,8 @@ async function view(env, me) {
     out.pools[a] = pool;
     out.owned[a] = { count: (u["c_" + a] || 0) / 100, value: Math.round((u["c_" + a] || 0) / 100 * (prices[a] || 0)) };
     const closed = winners.filter(w => w.asset === a);
-    out.leaderboards[a] = { general: list.map(({ uid, ...x }) => x),
+    const val$ = (x, i) => ({ value: Math.round(x.coupons * (prices[a] || 0)), prize: i < 10 ? Math.floor(pool * PCT[i] / 100) : 0 });
+    out.leaderboards[a] = { general: list.map(({ uid, ...x }, i) => ({ ...x, ...val$(x, i) })),
       top10: closed.length ? closed : list.slice(0, 10).map(({ uid, ...x }, i) => ({ ...x, prize: Math.floor(pool * PCT[i] / 100) })) };
   }
   const mine = async f => (await query(env, "lc_sales", f, "EQUAL", me.uid)).filter(x => x.status === "pending")
@@ -557,16 +579,8 @@ Object.assign(routes, {
     if (!b.accept) { await bump(t, s.sellerUid, "c_" + s.asset, s.units); t.set(p, { status: "refused" }); return [[s.sellerUid, "Vant koupon an anile."]]; }
     const m = await market(t); must(m.status === "active", "Konpetisyon an fèmen.");
     await user(t, me.uid); await user(t, s.sellerUid);
-    const cfg = await t.get("lc_config/fees"), fee = Number.isInteger(cfg?.couponMarketValue) ? await feeOf(t, "couponMarket", s.price) : 0, lab = Math.round(fee / 2);
-    await bump(t, me.uid, "balance", -s.price - fee); await bump(t, s.sellerUid, "balance", s.price);
-    await bump(t, me.uid, "c_" + s.asset, s.units * 4);
-    // Referan achtè a touche mwatye pati LABEA a (fon prim nan pa chanje)
-    const ref = (await t.get("lc_users/" + me.uid)).referralUid, bonus = ref && (await t.get("lc_users/" + ref)) ? Math.floor(lab / 2) : 0;
-    if (bonus) await bump(t, ref, "balance", bonus);
-    await wallet(t, "labea", lab - bonus);
-    t.set("lc_market/state", { ["pool_" + s.asset]: (m["pool_" + s.asset] || 0) + fee - lab });
+    const fee = await couponSale(t, me.uid, s.sellerUid, s.asset, s.units, s.price, id, m, true);
     t.set(p, { status: "done" });
-    record(t, id, { type: "coupon_sale", parties: [me.uid, s.sellerUid], amount: s.price, fee });
     return [[me.uid, "Acha koupon konfime."], [s.sellerUid, `Koupon ou vann: ${G(s.price)}.`]];
   },
   async "/admin/coupon-market"(t, me, b, id, env) {
@@ -611,6 +625,47 @@ Object.assign(routes, {
     if (b.action === "delete") t.del(p);
     else t.set(p, { text: need(String(b.text || "").trim().slice(0, 220), "Ekri mesaj la."), on: true });
     return [];
+  }
+});
+
+// ===== Mache piblik koupon: lis otorize, kantite reyèl kalkile sou balans =====
+const getPlain = async (env, paths) => { if (!paths.length) return {}; const r = await fs(env, DB + ":batchGet", { documents: paths.map(p => `${DB}/${p}`) });
+  return Object.fromEntries(r.filter(x => x.found).map(x => [x.found.name.split("/documents/")[1], plain(x.found.fields)])); };
+// konbyen koupon antye ki disponib toutbon
+const available = (o, u, price) => Math.max(0, Math.floor(Math.min(o.units, o.side === "sell" ? (u["c_" + o.asset] || 0) / 100 : (u.balance || 0) / (price || Infinity))));
+async function marketList(env, me) {
+  const offers = await query(env, "lc_offers", "status", "EQUAL", "open", 300);
+  const d = await getPlain(env, ["lc_config/coupon_prices", ...new Set(offers.map(o => "lc_users/" + o.uid))]);
+  const prices = d["lc_config/coupon_prices"] || {};
+  return offers.map(o => { const u = d["lc_users/" + o.uid] || {}, price = prices[o.asset] || 0, qty = u.status === "active" && price ? available(o, u, price) : 0;
+    return { id: o.path.split("/")[1], side: o.side, asset: o.asset, name: u.name, qty, value: qty * price, price, mine: o.uid === me.uid }; })
+    .filter(o => o.qty > 0).sort((a, b) => b.qty - a.qty);
+}
+Object.assign(routes, {
+  async "/market/offer"(t, me, b) { // units = 0: retire sou mache a
+    fresh(me);
+    const a = assetOf(b.asset), side = b.side === "buy" ? "buy" : "sell", n = Number(b.units);
+    must(Number.isInteger(n) && n >= 0 && n <= 1000000, "Mete yon kantite antye.");
+    const u = await user(t, me.uid);
+    if (side === "sell") must(n * 100 <= (u["c_" + a] || 0), "Ou pa gen kantite koupon sa a.");
+    else if (n) { const price = (await t.get("lc_config/coupon_prices"))?.[a]; must(price && n * price <= (u.balance || 0), "Balans ou pa sifi oswa pri a poko fikse."); }
+    t.set(`lc_offers/${me.uid}_${a}_${side}`, { uid: me.uid, asset: a, side, units: n, status: n ? "open" : "closed" });
+    return [];
+  },
+  async "/market/trade"(t, me, b, id) {
+    fresh(me);
+    const p = "lc_offers/" + safe(b.offerId), o = await doc(t, p), n = Number(b.units);
+    must(o.status === "open" && o.uid !== me.uid, "Òf sa a pa disponib.");
+    must((await market(t)).status === "active", "Konpetisyon an fèmen.");
+    const owner = await user(t, o.uid), price = (await t.get("lc_config/coupon_prices"))?.[o.asset] || 0;
+    await user(t, me.uid);
+    const max = available(o, owner, price);
+    must(Number.isInteger(n) && n > 0 && n <= max, `Disponib: ${max}.`);
+    const buyer = o.side === "sell" ? me.uid : o.uid, seller = o.side === "sell" ? o.uid : me.uid;
+    await couponSale(t, buyer, seller, o.asset, n * 100, n * price, id);
+    const left = o.units - n;
+    t.set(p, { units: left, status: left > 0 ? "open" : "closed" });
+    return [[o.uid, `Mache koupon: ${n} ${o.asset} ${o.side === "sell" ? "vann" : "achte"} (${G(n * price)}).`], [me.uid, "Tranzaksyon koupon an fèt."]];
   }
 });
 
@@ -702,12 +757,13 @@ export default {
         return reply({ ok: true, message: "Demann ou resevwa, n ap chèche." });
       }
       if (req.method === "POST" && path === "/register") { await register(req, env); return reply({ ok: true }); }
-      must(req.method === "POST" && (path === "/coupon/market" || Object.hasOwn(routes, path)), "Route sa a pa egziste: " + path, 404);
+      must(req.method === "POST" && (["/coupon/market", "/market/list"].includes(path) || Object.hasOwn(routes, path)), "Route sa a pa egziste: " + path, 404);
       const me = await whoami(req, env);
       must(!path.startsWith("/admin/") || me.root, "Admin Root sèlman.", 403);
       const b = await req.json();
       must(/^[\w-]{8,64}$/.test(b.requestId), "requestId obligatwa.");
       const id = me.uid + "_" + b.requestId;
+      if (path === "/market/list") return reply({ ok: true, data: await marketList(env, me) });
       if (path === "/coupon/market") return reply({ ok: true, data: await view(env, me) });
       const msgs = await atomic(env, async t => {
         await once(t, "lc_req/" + id);
