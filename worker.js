@@ -560,7 +560,10 @@ Object.assign(routes, {
     const cfg = await t.get("lc_config/fees"), fee = Number.isInteger(cfg?.couponMarketValue) ? await feeOf(t, "couponMarket", s.price) : 0, lab = Math.round(fee / 2);
     await bump(t, me.uid, "balance", -s.price - fee); await bump(t, s.sellerUid, "balance", s.price);
     await bump(t, me.uid, "c_" + s.asset, s.units * 4);
-    await wallet(t, "labea", lab);
+    // Referan achtè a touche mwatye pati LABEA a (fon prim nan pa chanje)
+    const ref = (await t.get("lc_users/" + me.uid)).referralUid, bonus = ref && (await t.get("lc_users/" + ref)) ? Math.floor(lab / 2) : 0;
+    if (bonus) await bump(t, ref, "balance", bonus);
+    await wallet(t, "labea", lab - bonus);
     t.set("lc_market/state", { ["pool_" + s.asset]: (m["pool_" + s.asset] || 0) + fee - lab });
     t.set(p, { status: "done" });
     record(t, id, { type: "coupon_sale", parties: [me.uid, s.sellerUid], amount: s.price, fee });
