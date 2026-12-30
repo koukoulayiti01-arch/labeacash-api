@@ -901,14 +901,10 @@ el("div","foot","",document.body).innerHTML='<b>LABEACASH</b><div>44, Bois Bayar
 const open=re=>{const d=[...document.querySelectorAll("details")].find(x=>re.test(x.querySelector("summary")?.textContent||""));if(!d)return alert("Seksyon sa a poko disponib.");d.open=true;d.scrollIntoView({behavior:"smooth"})};
 const item=(parent,icon,label,fn)=>{const b=el("button","","",parent);b.type="button";el("i","","",b).innerHTML=svg(icon);b.append(label);b.onclick=fn};
 const ACT={voye:/Voye lajan|Envoyer de|Send money|Enviar dinero/,depo:/^(Depo|Dépôt|Deposit|Depósito)$/,retre:/^(Retrè|Retrait|Withdrawal|Retiro)$/,kat:/LABEACard/,pre:/^(Prè|Prêt|Loan|Préstamo)$/,mache:/Mache piblik/,ist:/^(Istorik|Historique|History|Historial)$/,sip:/Rekèt bay Admin/};
-// Meni an chanje selon si se Admin Root oswa kliyan
-function fillNav(root){nav.replaceChildren();
-  item(nav,"home","Akèy",()=>scrollTo({top:0,behavior:"smooth"}));
-  const items=root?[["in","Demann",/Demann depo/],["help","Itilizatè",/^Itilizatè$/],["loan","Frè",/^Frè$/],["ticket","Koupon",/Koupon ak LABEACard/]]
-    :[["send","Voye",ACT.voye],["clock","Istorik",ACT.ist],["card","Kat",ACT.kat],["help","Sipò",ACT.sip]];
-  for(const [i,l,re] of items)item(nav,i,l,()=>open(re));}
+item(nav,"home","Akèy",()=>scrollTo({top:0,behavior:"smooth"}));
+for(const [i,l,k] of [["send","Voye","voye"],["clock","Istorik","ist"],["card","Kat","kat"],["help","Sipò","sip"]])item(nav,i,l,()=>open(ACT[k]));
 let stops=[];
-A.onAuthStateChanged(auth,user=>{stops.forEach(s=>s());stops=[];dash.replaceChildren();fillNav(["jjeffersonfaulg@gmail.com","jefflande01@gmail.com"].includes(user?.email));document.body.classList.toggle("in",!!user);document.body.classList.remove("active");
+A.onAuthStateChanged(auth,user=>{stops.forEach(s=>s());stops=[];dash.replaceChildren();document.body.classList.toggle("in",!!user);document.body.classList.remove("active");
   if(!user)return;
   const top=el("div","top","",dash), bal=el("div","bal","",dash), tiles=el("div","tiles","",dash), last=el("div","last","",dash);
   let txStarted=false;
