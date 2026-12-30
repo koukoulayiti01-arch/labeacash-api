@@ -1,7 +1,7 @@
 name = "labeacash-api"
 main = "worker.js"
-assets = { directory = "./public" }
 compatibility_date = "2026-12-01"
+assets = { directory = "./public" }
 
 [vars]
 ALLOWED_ORIGINS = "https://labeacash.netlify.app,https://labeacash-api.labeabiznis.workers.dev"
