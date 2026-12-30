@@ -1,0 +1,6 @@
+.git
+.assetsignore
+worker.js
+wrangler.toml
+README.md
+firestore-labeacash.rules
