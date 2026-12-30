@@ -1,106 +1,67 @@
-LABEACASH — PAKÈ KONPLÈ POU ENTEGRASYON
-Dat: 28 desanm 2026
+LABEACASH — MIZAJOU MACHE KOUPON OTOMATIK
 
-FICHYE
-1. worker.js                  Cloudflare Worker API
-2. index.html                 Sit LABEACASH pou Netlify
-3. firebase-messaging-sw.js   Firebase Cloud Messaging Service Worker
+FICHYE YO
+- index.html : nouvo entèfas LABEACASH.
+- worker.js  : nouvo Cloudflare Worker API.
 
-NOUVO FONKSYON NAN PAKÈ SA A
-- Mache koupon ak demann vant ant de kliyan.
-- Vandè a rezève koupon yo lè li voye demann lan.
-- Achtè a resevwa notifikasyon epi li dwe konfime oswa refize.
-- Se apre konfimasyon sèlman lajan achtè a soti sou balans nòmal li.
-- Vandè a resevwa pri koupon yo sou balans nòmal li.
-- Pou chak koupon vandè a vann, achtè a resevwa 4 koupon.
-- Pri chak kalite koupon kapab fikse pa Admin ROOT.
-- Frè mache koupon an gen pwòp reglaj pa li: 50% LABEA, 50% fon prim pou menm kalite koupon an.
-- Klasman Top 10 ak klasman jeneral pou chak kalite koupon, ak rechèch.
-- Montan prim yo parèt; ROOT kapab peye chak gayan oswa peye tout ganyan yo.
-- ROOT kapab kanpe konpetisyon an, peye prim, reset koupon tout kliyan yo epi relanse konpetisyon an.
-- Mesaj anlè paj la: ROOT kapab ajoute plizyè mesaj, modifye yo oswa siprime yo.
-- Balans koupon kliyan yo ak valè yo parèt nan mache koupon an.
-- Frè referans: 50% pati Mikwokredi a antre sou balans nòmal referans lan.
-- Depo ajan yo kounye a voye mwatye pati Mikwokredi a bay referans lan tou.
-- Pataj ajan bòs/ajan default la ajiste 50/50.
-- NIF verifye ankò nan tranzaksyon final enskripsyon an pou evite de kont itilize menm NIF.
-- Ekriti Firestore yo rasanble pou gen yon sèl write pa dokiman nan chak tranzaksyon.
+SA NOU AJOUTE
+1. Mache koupon otomatik:
+   - Kliyan ka poste demann ACHTE oswa òf VANN.
+   - Sistèm nan matche òf ki koresponn yo selon lòd yo te poste a (FIFO).
+   - Match fèt sèlman pou menm kategori ak menm pri admin fikse a.
+   - Vandè a rezève koupon li yo lè li poste. Si li anile oswa admin fèmen konpetisyon an, rès koupon ki pa vann yo retounen.
+   - Lè match la fèt, achtè a peye otomatikman; vandè a resevwa lajan an.
+   - Chak koupon vandè vann bay achtè a 4 koupon, menm jan ak ansyen règ la.
+   - Si balans achtè a pa sifi lè match la rive, sistèm nan pa fè debi a. Òf la rete ouvè; achtè a ka mete lajan epi klike “Re-tcheke match otomatik”, oswa anile òf la.
 
-RÈG DISTRIBISYON FRÈ NÒMAL YO
-San ajan:
-- LABEA: 40%
-- Mikwokredi: 60%
-- Si kliyan an gen referans: mwatye pati Mikwokredi a ale sou balans nòmal referans lan.
+2. Klasman acha kimilatif:
+   - Klasman an konte kantite koupon vandè a vann/achtè a peye pou yo, pa kantite bonis ×4 achtè a resevwa ni balans li genyen kounye a.
+   - Revann koupon pa diminye kantite acha ki konte.
+   - Admin reset la rekòmanse kantite acha kimilatif yo ansanm ak balans koupon yo.
+   - Ansyen tranzaksyon lc_sales ki te konfime epi ki gen kategori/kantite ladan yo antre nan klasman an. Ansyen tranzaksyon mache ki te sèlman anrejistre kòm lc_tx san kategori/kantite pa ka rekonstwi otomatikman.
 
-Avèk ajan:
-- LABEA: 10%
-- Mikwokredi: 30%
-- Pati ajan: 60%
-- Si ajan an gen ajan bòs: pati ajan an separe 50/50 ant ajan an ak ajan bòs la.
-- Si kliyan an gen referans: mwatye nan pati Mikwokredi a ale sou balans nòmal referans lan.
+3. Prim:
+   - Admin ROOT ka mete non, valè, deskripsyon ak foto pou chak kategori: Or, Diamant, Univers, Multivers.
+   - Foto a konprese nan navigatè a epi estoke nan Firestore; chwazi yon foto rezonab (pa twò gwo).
+   - Prim espesyal kategori yo parèt anlè paj kliyan an, toupre enfòmasyon balans lan.
+   - Fon prim Top 10 la rete separe: 1ye 20%, 2yèm 15%, 3yèm–7yèm 10% chak, 8yèm–10yèm 5% chak.
+   - Montan Top 10 yo kalkile sou fon prim aktyèl kategori a, kidonk yo monte lè fon an monte. Apre konpetisyon an fèmen, montan gayan yo fikse pou peman.
 
-ROOT ka modifye pousantaj ki nan kontwòl pataj yo. Pousantaj yo dwe totalize 100% pou chak ka.
+4. Frè mache koupon:
+   - 50% LABEA.
+   - 50% fon prim kategori koupon an.
+   - Pa gen pataj parennaj sou frè mache koupon an.
 
-RÈG PRIM Koupon
-Pou chak kalite koupon gen pwòp fon prim li. Sou frè acha-vant koupon:
-- 50% ale dirèk nan balans sistèm LABEA.
-- 50% ale nan fon prim kalite koupon sa a.
-Pousantaj prim Top 10:
-1ye 20%, 2yèm 15%, 3yèm 10%, 4yèm 10%, 5yèm 10%,
-6yèm 10%, 7yèm 10%, 8yèm 5%, 9yèm 5%, 10yèm 5%.
-Si pa gen 10 gayan, pati ki pa gen gayan rete nan fon prim lan. ROOT dwe peye tout prim ki genyen yo, epi itilize bouton transfè rès la pou voye rès fon ki pa gen gayan bay LABEA anvan reset.
-
-ENSTALASYON
-A. Cloudflare Worker
-1. Fè yon kopi Worker aktyèl la.
-2. Louvri Cloudflare Workers > Worker LABEACASH API.
-3. Ranplase kòd Worker la ak tout kontni worker.js.
-4. Verifye sekrè/variables sa yo rete konfigire:
+ENPÒTAN SOU DEPLOIMAN
+1. Fè yon kopi sekirite ansyen index.html ak Worker ou anvan ou ranplase yo.
+2. Sou Netlify, ranplase index.html aktyèl la ak fichye index.html ki nan pake sa a.
+3. Sou Cloudflare Workers, ranplase kòd Worker API LABEACASH aktyèl la ak worker.js ki nan pake sa a, epi Deploy.
+4. Pa kreye yon nouvo Worker. Sèvi ak Worker API aktyèl la:
+   https://labeacash-api.labeabiznis.workers.dev
+5. Pa efase ni chanje sekrè ki deja egziste yo:
    - FIREBASE_SERVICE_ACCOUNT
    - TURNSTILE_SECRET
    - FIREBASE_API_KEY
    - ROOT_EMAILS
-   - ALLOWED_ORIGINS (mete https://labeacash.netlify.app)
-5. Deploy Worker la.
-6. Verifye URL API a reponn ak JSON.
+   - ALLOWED_ORIGINS (oswa ALLOWED_ORIGIN)
+6. Verifye ALLOWED_ORIGINS gen:
+   https://labeacash.netlify.app
+7. Nan panèl ROOT la, verifye pri koupon yo ak frè “couponMarket” la deja fikse. Si frè couponMarket la pa fikse, frè tranzaksyon an ap 0, kidonk fon prim lan pap ogmante.
 
-B. Netlify
-1. Fè yon kopi sit aktyèl la.
-2. Mete index.html kòm paj prensipal la (rasin sit la).
-3. Mete firebase-messaging-sw.js nan rasin sit la, menm nivo ak index.html.
-4. Deploy sit la.
-5. Verifye adrès sit la se https://labeacash.netlify.app.
+NOUVO DONE FIRESTORE YO
+Worker la ap kreye dokiman yo otomatikman lè yo nesesè:
+- lc_coupon_orders/{id}
+- lc_config/coupon_prize_or
+- lc_config/coupon_prize_diamant
+- lc_config/coupon_prize_univers
+- lc_config/coupon_prize_multivers
+Li itilize tou nouvo chan bought_or, bought_diamant, bought_univers, bought_multivers nan lc_users.
+Pa bezwen kreye koleksyon sa yo manyèlman.
 
-C. Firebase Messaging
-- Itilizatè a dwe konekte epi peze bouton Aktive notifikasyon.
-- Verifye VAPID key la se menm kle ki nan Firebase Cloud Messaging Web Push certificates.
-- Logo notifikasyon an sèvi ak URL imaj itilizatè a bay la.
-- Sou Android, gwo imaj notifikasyon an ka parèt selon navigatè/OS; ti ikon sistèm nan ka toujou depann de ikon aplikasyon/navigatè a.
-
-KONFIGIRASYON ROOT APRÈ DEPLOY
-1. Antre sou kont ROOT.
-2. Nan Kontwòl pousantaj frè, verifye pousantaj LABEA/Mikwokredi/ajan/ajan bòs.
-3. Nan Frè endepandan, fikse frè couponMarket. Mete 0% si ou pa vle frè acha-vant koupon an, oswa chwazi pousantaj/montan fiks.
-4. Nan Mache koupon — Kontwòl ROOT, mete pri chak koupon.
-5. Peze Relanse konpetisyon an lè tout paramèt yo pare.
-6. Teste ak de kont tès anvan itilizasyon reyèl.
-
-RESET KONPETISYON
-1. Kanpe konpetisyon an.
-2. Rezoud/refize tout demann vant ki poko trete.
-3. Peye tout prim ganyan yo.
-4. Si gen lajan ki rete paske pa t gen 10 gayan, peze Transfere rès fon prim ki pa gen gayan bay LABEA.
-5. Peze Kòmanse reset koupon tout kliyan yo. Sit la ap trete kont yo an gwoup jiskaske reset la fini.
-6. Lè estati a tounen ready, ROOT kapab relanse konpetisyon an.
-
-SA KI RETE POU FINI / VERIFYE
-1. Lyen peman koupon yo: lyen senp ak QR gen koneksyon API; men seleksyon koupon nan lyen an ak livrezon koupon sou peman lyen an poko fini nan pakè sa a. Pa prezante couponLink kòm yon acha koupon ki fini.
-2. Rechèch: rechèch la deja nan klasman Top 10 ak klasman jeneral; verifye epi ajoute menm kontwòl la nan tout lòt lis ki rete nan sit la.
-3. Tès pwodiksyon obligatwa: enskripsyon ak NIF doub, frè san ajan/avèk ajan/ajan bòs/referans, vant koupon, refi acha, balans ki pa sifi, notifikasyon, peman prim, reset ak relansman.
-4. Verifye règ sekirite Firestore yo: kliyan pa dwe kapab ekri dirèkteman nan balans, koupon, vant, fon prim, klasman oswa mesaj ROOT yo. Tout operasyon finansye dwe pase nan Worker la.
-5. Pa gen okenn deplwaman otomatik ki fèt. Fichye sa yo poko teste kont pwojè Firebase/Cloudflare reyèl la.
-
-ENPÒTAN
-- Pa efase ansyen fichye yo anvan ou gen kopi sekirite.
-- Pa itilize mache koupon an ak lajan reyèl anvan tès ak de kont tès.
-- Pa pataje FIREBASE_SERVICE_ACCOUNT oswa lòt sekrè Worker yo.
+TÈS AK LIMIT
+- Tès sentaks JavaScript Worker la pase.
+- Tout blòk JavaScript nan index.html pase tès sentaks.
+- Nou teste lojik yon match otomatik nan yon senaryo lokal: debi achtè, kredi vandè, kredi koupon ×4, epi pataj frè 50/50.
+- Pa gen okenn deplwaman sou Netlify/Cloudflare ni tès tranzaksyon reyèl sou Firebase ki fèt nan pake sa a.
+- Mache a trete jiska 50 match nan yon sèl tranzaksyon Worker pou respekte limit ekriti Firestore. Si gen anpil match, itilize “Re-tcheke match otomatik” pou kontinye.
+- Si pri admin chanje pandan gen ansyen òf ouvè, òf ki gen ansyen pri a pa matche ak nouvo pri a. Moun nan ka anile ansyen òf la epi poste yon nouvo.
