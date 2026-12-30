@@ -74,6 +74,12 @@ async function atomic(env, work) {
         return docs[p];
       },
       del(p) { docs[p] = null; writes.set(p, { delete: `${DB}/${p}` }); },
+      async load(paths) {
+        const want = [...new Set(paths)].filter(p => !(p in docs));
+        if (!want.length) return;
+        const r = await fs(env, DB + ":batchGet", { documents: want.map(p => `${DB}/${p}`), transaction });
+        for (const x of r) { const name = x.found?.name || x.missing; if (name) docs[name.split("/documents/")[1]] = x.found ? plain(x.found.fields) : null; }
+      },
       set(p, data) {
         docs[p] = { ...(docs[p] || {}), ...data };
         // Yon sèl write pa dokiman, menm lè plizyè balans/champ chanje ansanm.
@@ -285,6 +291,18 @@ async function query(env, coll, field, op, value, limit = 200) {
     where: { fieldFilter: { field: { fieldPath: field }, op, value: val(value) } } } });
   return r.filter(x => x.document).map(x => ({ path: x.document.name.split("/documents/")[1], ...plain(x.document.fields) }));
 }
+async function queryOrderBook(env, limit = 500) {
+  try {
+    const r = await fs(env, DB + ":runQuery", { structuredQuery: { from: [{ collectionId: "lc_coupon_orders" }], limit,
+      where: { fieldFilter: { field: { fieldPath: "status" }, op: "EQUAL", value: val("open") } },
+      orderBy: [{ field: { fieldPath: "createdAt" }, direction: "ASCENDING" }] } });
+    return r.filter(x => x.document).map(x => ({ path: x.document.name.split("/documents/")[1], ...plain(x.document.fields) }));
+  } catch (e) {
+    // Si Firestore mande yon endèks konpoze, nou toujou ka sèvi ak lis la epi klase l sou Worker la.
+    return (await query(env, "lc_coupon_orders", "status", "EQUAL", "open", limit))
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  }
+}
 // Enterè: 10% LABEA, 90% KOUKOUL. Kapital: tounen nan mikwokredi
 async function repay(t, l, amount) {
   const u = await user(t, l.uid, false);
@@ -403,7 +421,7 @@ Object.assign(routes, {
   },
   async "/admin/message"(t, me, b) {
     const text = need(String(b.text || "").slice(0, 300), "Ekri mesaj la.");
-    return [].concat(b.uids || []).slice(0, 40).map(u => [u, text]);
+    return [].concat(b.uids || []).slice(0, 30).map(u => [u, text]);
   },
   async "/loan/request"(t, me, b, id) {
     const u = await user(t, me.uid), n = cents(b.amount);
@@ -525,53 +543,149 @@ const ASSETS = ["or", "diamant", "univers", "multivers"], PCT = [20, 15, 10, 10,
 const market = async t => ({ status: "ready", winners: "[]", ...(await t.get("lc_market/state")) });
 const assetOf = a => { must(ASSETS.includes(a), "Koupon pa bon."); return a; };
 async function ranking(env, a) {
-  return (await query(env, "lc_users", "c_" + a, "GREATER_THAN", 0, 1000)).sort((x, y) => y["c_" + a] - x["c_" + a])
-    .map((u, i) => ({ rank: i + 1, uid: u.path.split("/")[1], name: u.name, coupons: u["c_" + a] / 100 }));
+  // Achte yo konte pou tout konpetisyon an, menm si kliyan an revann koupon yo.
+  const users = await query(env, "lc_users", "bought_" + a, "GREATER_THAN", 0, 1000);
+  const totals = new Map(users.map(u => [u.path, { uid: u.path.split("/")[1], name: u.name, total: u["bought_" + a] || 0 }]));
+  // Rekipere ansyen vant dirèk ki te deja konfime yo; nouvo tranzaksyon yo itilize bought_<asset>.
+  const legacy = await query(env, "lc_sales", "status", "EQUAL", "done", 1000);
+  for (const sale of legacy) if (!sale.rankCounted && sale.asset === a && sale.buyerUid && sale.units > 0) {
+    const path = "lc_users/" + sale.buyerUid;
+    if (!totals.has(path)) totals.set(path, { uid: sale.buyerUid, name: sale.buyerName || "Itilizatè", total: 0 });
+    totals.get(path).total += sale.units;
+  }
+  return [...totals.values()].sort((x, y) => y.total - x.total || x.name.localeCompare(y.name))
+    .map((u, i) => ({ rank: i + 1, uid: u.uid, name: u.name, coupons: u.total / 100 }));
 }
-// reserved = koupon vandè a te deja retire
-async function couponSale(t, buyer, seller, asset, units, price, id, state, reserved) {
+// reservedSeller = koupon vandè a te deja rezève lè li te poste òf la.
+async function couponSale(t, buyer, seller, asset, units, price, id, state, reservedSeller) {
   const m = state || await market(t), cfg = await t.get("lc_config/fees");
-  const fee = Number.isInteger(cfg?.couponMarketValue) ? await feeOf(t, "couponMarket", price) : 0, lab = Math.round(fee / 2);
-  await bump(t, buyer, "balance", -price - fee); await bump(t, seller, "balance", price);
-  if (!reserved) await bump(t, seller, "c_" + asset, -units);
+  const fee = Number.isInteger(cfg?.couponMarketValue) ? await feeOf(t, "couponMarket", price) : 0;
+  const lab = Math.round(fee / 2);
+  await bump(t, buyer, "balance", -price - fee);
+  await bump(t, seller, "balance", price);
+  if (!reservedSeller) await bump(t, seller, "c_" + asset, -units);
+  // Achtè a resevwa 4x koupon, men klasman an konte kantite li te achte/paye a, pa bonis 4x la.
   await bump(t, buyer, "c_" + asset, units * 4);
-  const ref = (await t.get("lc_users/" + buyer)).referralUid, bonus = ref && (await t.get("lc_users/" + ref)) ? Math.floor(lab / 2) : 0;
+  await bump(t, buyer, "bought_" + asset, units);
+  // 50% LABEA, 50% fon prim. Referan achtè a touche mwatye pati LABEA a.
+  const ref = (await t.get("lc_users/" + buyer)).referralUid;
+  const bonus = ref && (await t.get("lc_users/" + ref)) ? Math.floor(lab / 2) : 0;
   if (bonus) await bump(t, ref, "balance", bonus);
   await wallet(t, "labea", lab - bonus);
   t.set("lc_market/state", { ["pool_" + asset]: (m["pool_" + asset] || 0) + fee - lab });
-  record(t, id, { type: "coupon_sale", parties: [buyer, seller], amount: price, fee });
+  record(t, id, { type: "coupon_sale", asset, units, couponsCredited: units * 4, buyerUid: buyer, sellerUid: seller, parties: [buyer, seller], amount: price, fee });
   return fee;
+}
+
+async function matchCouponOrders(t, env, orders, requestId) {
+  const open = orders.filter(o => o.status === "open").sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  const sells = open.filter(o => o.side === "sell"), buys = open.filter(o => o.side === "buy");
+  const messages = []; let matched = 0, seq = 0;
+  await t.load?.([...open.map(o => o.path), ...open.map(o => "lc_users/" + o.uid), "lc_config/fees", "lc_market/state", "lc_system/labea"]);
+  for (const sm of sells) {
+    let sell = await t.get(sm.path);
+    if (!sell || sell.status !== "open" || sell.remaining <= 0) continue;
+    for (const bm of buys) {
+      let buy = await t.get(bm.path);
+      if (!buy || buy.status !== "open" || buy.remaining <= 0) continue;
+      if (sell.uid === buy.uid || sell.asset !== buy.asset || sell.pricePerUnit !== buy.pricePerUnit) continue;
+      const buyer = await t.get("lc_users/" + buy.uid), sellerUser = await t.get("lc_users/" + sell.uid);
+      if (!buyer || buyer.status !== "active" || !sellerUser || sellerUser.status !== "active") continue;
+      let units = Math.min(sell.remaining, buy.remaining);
+      // Si balans achtè a chanje apre li poste, nou limite match la ak sa li ka peye kounye a.
+      let lo = 0, hi = units;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        const amount = Math.round(sell.pricePerUnit * mid / 100);
+        const fee = Number.isInteger((await t.get("lc_config/fees"))?.couponMarketValue) ? await feeOf(t, "couponMarket", amount) : 0;
+        if ((buyer.balance || 0) >= amount + fee) lo = mid; else hi = mid - 1;
+      }
+      units = Math.floor(lo / 100) * 100; // koupon antye sèlman
+      if (!units) continue;
+      const price = Math.round(sell.pricePerUnit * units / 100);
+      const txid = requestId + "_m" + (++seq);
+      await couponSale(t, buy.uid, sell.uid, sell.asset, units, price, txid, await market(t), true);
+      sell.remaining -= units; buy.remaining -= units;
+      t.set(sm.path, { remaining: sell.remaining, status: sell.remaining > 0 ? "open" : "closed", updatedAt: now() });
+      t.set(bm.path, { remaining: buy.remaining, status: buy.remaining > 0 ? "open" : "closed", updatedAt: now() });
+      messages.push([buy.uid, `Acha otomatik fèt: ${units / 100} koupon ${sell.asset}.`]);
+      messages.push([sell.uid, `Vant otomatik fèt: ${units / 100} koupon ${sell.asset}.`]);
+      matched++;
+      if (matched >= 10 || sell.remaining <= 0) break;
+    }
+    if (matched >= 10) break;
+  }
+  return { messages, matched };
+}
+async function cachedRanking(env, a) {
+  const name = `${DB}/lc_cache/rank_${a}`;
+  const [r] = await fs(env, DB + ":batchGet", { documents: [name] });
+  const c = r.found ? plain(r.found.fields) : null;
+  if (c && Date.now() - c.at < 600000) return JSON.parse(c.json);
+  const list = await ranking(env, a);
+  await fs(env, DB + ":commit", { writes: [{ update: { name, fields: fields({ at: Date.now(), json: JSON.stringify(list) }) } }] });
+  return list;
 }
 async function view(env, me) {
   const get = async p => { const [r] = await fs(env, DB + ":batchGet", { documents: [`${DB}/${p}`] }); return r.found ? plain(r.found.fields) : {}; };
   const s = await get("lc_market/state"), prices = await get("lc_config/coupon_prices"), u = await get("lc_users/" + me.uid);
-  const winners = JSON.parse(s.winners || "[]"), out = { status: s.status || "ready", prices, pools: {}, owned: {}, leaderboards: {}, winners: winners.map(w => ({ ...w, prize: w.prize / 100 })) };
+  const winners = JSON.parse(s.winners || "[]"), out = { status: s.status || "ready", prices, pools: {}, owned: {}, leaderboards: {}, prizes: {}, winners: winners.map(w => ({ ...w, prize: w.prize / 100 })) };
   for (const a of ASSETS) {
-    const list = await ranking(env, a), pool = s["pool_" + a] || 0;
+    const list = await cachedRanking(env, a), pool = s["pool_" + a] || 0;
     out.pools[a] = pool;
-    out.owned[a] = { count: (u["c_" + a] || 0) / 100, value: Math.round((u["c_" + a] || 0) / 100 * (prices[a] || 0)) };
+    const myPurchases = list.find(x => x.uid === me.uid)?.coupons || 0;
+    out.owned[a] = { count: (u["c_" + a] || 0) / 100, value: Math.round((u["c_" + a] || 0) / 100 * (prices[a] || 0)), bought: myPurchases };
+    out.prizes[a] = await get("lc_config/coupon_prize_" + a);
     const closed = winners.filter(w => w.asset === a);
     const val$ = (x, i) => ({ value: Math.round(x.coupons * (prices[a] || 0)), prize: i < 10 ? Math.floor(pool * PCT[i] / 100) : 0 });
     out.leaderboards[a] = { general: list.map(({ uid, ...x }, i) => ({ ...x, ...val$(x, i) })),
       top10: closed.length ? closed : list.slice(0, 10).map(({ uid, ...x }, i) => ({ ...x, prize: Math.floor(pool * PCT[i] / 100) })) };
   }
+  out.orders = (await query(env, "lc_coupon_orders", "uid", "EQUAL", me.uid, 200)).filter(x => x.status === "open")
+    .map(x => ({ id: x.path.split("/")[1], side: x.side, asset: x.asset, remaining: x.remaining / 100, pricePerUnit: x.pricePerUnit / 100, createdAt: x.createdAt }));
   const mine = async f => (await query(env, "lc_sales", f, "EQUAL", me.uid)).filter(x => x.status === "pending")
     .map(x => ({ id: x.path.split("/")[1], seller: x.sellerName, buyer: x.buyerName, asset: x.asset, units: x.units / 100, price: x.price / 100, receive: x.units * 4 / 100 }));
   out.incoming = await mine("buyerUid"); out.outgoing = await mine("sellerUid");
   return out;
 }
 Object.assign(routes, {
-  async "/coupon/offer"(t, me, b, id) {
-    const a = assetOf(b.asset), n = cents(b.units), m = await market(t);
-    must(m.status === "active", "Konpetisyon an poko louvri.");
-    const to = (await t.get("lc_phones/" + String(b.buyerPhone).replace(/\D/g, "").slice(-8)))?.uid;
-    must(to && to !== me.uid, "Achtè a pa bon.");
-    const seller = await user(t, me.uid), buyer = await user(t, to), price = Math.round(((await t.get("lc_config/coupon_prices"))?.[a] || 0) * n / 100);
-    must(price > 0, "Admin poko fikse pri a.");
-    await bump(t, me.uid, "c_" + a, -n); // rezève
-    t.set("lc_sales/" + id, { sellerUid: me.uid, buyerUid: to, sellerName: seller.name, buyerName: buyer.name, asset: a, units: n, price, status: "pending" });
-    return [[to, "Ou gen yon demann acha koupon pou konfime."]];
+  async "/coupon/order"(t, me, b, id, env) {
+    fresh(me); // modpas fèk konfime
+    const a = assetOf(b.asset), side = b.side === "sell" ? "sell" : "buy", units = cents(b.units), m = await market(t);
+    must(units % 100 === 0 && units <= 100000000, "Kantite koupon yo dwe nonb antye epi pa depase 1,000,000.");
+    must(m.status === "active", "Mache koupon an pa ouvè kounye a.");
+    const pricePerUnit = (await t.get("lc_config/coupon_prices"))?.[a] || 0;
+    must(pricePerUnit > 0, "Admin poko fikse pri kategori sa a.");
+    const owner = await user(t, me.uid);
+    const price = Math.round(pricePerUnit * units / 100);
+    if (side === "sell") await bump(t, me.uid, "c_" + a, -units); // rezève koupon vandè a depi li poste.
+    else {
+      const fee = Number.isInteger((await t.get("lc_config/fees"))?.couponMarketValue) ? await feeOf(t, "couponMarket", price) : 0;
+      must((owner.balance || 0) >= price + fee, "Balans ou pa sifi pou kantite ou vle achte a.");
+    }
+    const order = { uid: me.uid, name: owner.name, side, asset: a, originalUnits: units, remaining: units,
+      pricePerUnit, status: "open", createdAt: now() };
+    t.set("lc_coupon_orders/" + id, order);
+    const existing = await queryOrderBook(env, 500);
+    const candidates = [...existing.filter(x => x.path !== "lc_coupon_orders/" + id), { path: "lc_coupon_orders/" + id, ...order }];
+    const result = await matchCouponOrders(t, env, candidates, id);
+    b._data = { matched: result.matched, message: result.matched ? `Sistèm nan egzekite ${result.matched} match otomatik.` : "Òf ou anrejistre; sistèm nan ap matche li lè gen yon òf ki koresponn." };
+    return result.messages;
   },
+  async "/coupon/order/cancel"(t, me, b) {
+    const p = "lc_coupon_orders/" + safe(b.orderId), o = await doc(t, p);
+    must(o.uid === me.uid && o.status === "open", "Ou pa ka anile òf sa a.");
+    if (o.side === "sell" && o.remaining > 0) await bump(t, me.uid, "c_" + o.asset, o.remaining);
+    t.set(p, { status: "cancelled", remaining: 0, updatedAt: now() });
+    return [[me.uid, "Òf mache koupon ou anile; koupon ki pa t vann yo retounen nan balans koupon ou."]];
+  },
+  async "/coupon/match"(t, me, b, id, env) {
+    const m = await market(t); must(m.status === "active", "Mache koupon an pa ouvè.");
+    const orders = await queryOrderBook(env, 500), result = await matchCouponOrders(t, env, orders, id + "_manual");
+    b._data = { matched: result.matched, message: result.matched ? `Sistèm nan egzekite ${result.matched} match.` : "Pa gen nouvo match ki koresponn kounye a." };
+    return result.messages;
+  },
+  async "/coupon/offer"() { throw new Fail("Mache koupon an otomatik kounye a. Poste yon òf nan /coupon/order.", 410); },
   async "/coupon/decision"(t, me, b, id) {
     const p = "lc_sales/" + safe(b.saleId), s = await doc(t, p);
     must(s.status === "pending", "Deja trete.");
@@ -580,7 +694,7 @@ Object.assign(routes, {
     const m = await market(t); must(m.status === "active", "Konpetisyon an fèmen.");
     await user(t, me.uid); await user(t, s.sellerUid);
     const fee = await couponSale(t, me.uid, s.sellerUid, s.asset, s.units, s.price, id, m, true);
-    t.set(p, { status: "done" });
+    t.set(p, { status: "done", rankCounted: true });
     return [[me.uid, "Acha koupon konfime."], [s.sellerUid, `Koupon ou vann: ${G(s.price)}.`]];
   },
   async "/admin/coupon-market"(t, me, b, id, env) {
@@ -591,12 +705,28 @@ Object.assign(routes, {
     let out = [];
     if (b.action === "price") t.set("lc_config/coupon_prices", { [assetOf(b.asset)]: cents(b.price) });
     else if (b.action === "start") { must(m.status === "ready", "Pa posib kounye a."); save({ status: "active", winners: "[]" }); }
-    else if (b.action === "stop") {
-      must(m.status === "active", "Pa gen konpetisyon aktif.");
-      for (const s of await query(env, "lc_sales", "status", "EQUAL", "pending", 100)) { await bump(t, s.sellerUid, "c_" + s.asset, s.units); t.set(s.path, { status: "refused" }); }
-      const w = [];
-      for (const a of ASSETS) (await ranking(env, a)).slice(0, 10).forEach((x, i) => w.push({ ...x, asset: a, prize: Math.floor((m["pool_" + a] || 0) * PCT[i] / 100), paid: false }));
-      save({ status: "stopped", winners: JSON.stringify(w) });
+    else if (b.action === "stop") { must(m.status === "active", "Pa gen konpetisyon aktif."); save({ status: "stopping" }); b._data = { done: false }; }
+    else if (b.action === "stopBatch") {
+      must(m.status === "stopping", "Fèmen konpetisyon an pa kòmanse.");
+      const pendingSales = await query(env, "lc_sales", "status", "EQUAL", "pending", 60);
+      const openOrders = await query(env, "lc_coupon_orders", "status", "EQUAL", "open", 60);
+      for (const sale of pendingSales) {
+        const current = await t.get(sale.path); if (!current || current.status !== "pending") continue;
+        await bump(t, current.sellerUid, "c_" + current.asset, current.units);
+        t.set(sale.path, { status: "refused" });
+      }
+      for (const order of openOrders) {
+        const current = await t.get(order.path); if (!current || current.status !== "open") continue;
+        if (current.side === "sell" && current.remaining > 0) await bump(t, current.uid, "c_" + current.asset, current.remaining);
+        t.set(order.path, { status: "cancelled", remaining: 0, updatedAt: now() });
+      }
+      const more = pendingSales.length >= 60 || openOrders.length >= 60;
+      if (!more) {
+        const w = [];
+        for (const a of ASSETS) (await ranking(env, a)).slice(0, 10).forEach((x, i) => w.push({ ...x, asset: a, prize: Math.floor((m["pool_" + a] || 0) * PCT[i] / 100), paid: false }));
+        save({ status: "stopped", winners: JSON.stringify(w) });
+      }
+      b._data = { done: !more, processed: pendingSales.length + openOrders.length };
     } else if (b.action === "payPrize" || b.action === "payAll") {
       must(m.status === "stopped", "Kanpe konpetisyon an anvan.");
       const due = b.action === "payAll" ? unpaid : unpaid.filter(w => w.asset === b.asset && w.rank === Number(b.rank));
@@ -612,13 +742,30 @@ Object.assign(routes, {
       save({ status: "resetting" });
     } else if (b.action === "resetBatch") {
       must(m.status === "resetting", "Reset pa kòmanse.");
-      let n = 0;
-      for (const a of ASSETS) for (const u of await query(env, "lc_users", "c_" + a, "GREATER_THAN", 0, 80)) { t.set(u.path, { ["c_" + a]: 0 }); n++; }
-      if (!n) save({ status: "ready", winners: "[]" });
-      b._data = { done: !n, processed: n };
+      const touched = new Map();
+      for (const a of ASSETS) {
+        for (const field of ["c_" + a, "bought_" + a]) {
+          for (const u of await query(env, "lc_users", field, "GREATER_THAN", 0, 40)) {
+            const d = touched.get(u.path) || {}; d[field] = 0; touched.set(u.path, d);
+          }
+        }
+      }
+      for (const [path, data] of touched) t.set(path, data);
+      if (!touched.size) save({ status: "ready", winners: "[]" });
+      b._data = { done: !touched.size, processed: touched.size };
     } else must(false, "Aksyon pa bon.");
     log(t, id, me, "mache koupon: " + b.action, b.reason);
     return out;
+  },
+  async "/admin/coupon-prize"(t, me, b, id) {
+    const a = assetOf(b.asset), title = String(b.title || "").trim().slice(0, 100), description = String(b.description || "").trim().slice(0, 1200);
+    const value = String(b.value || "").trim().slice(0, 100), image = String(b.image || "");
+    must(title, "Mete non prim lan.");
+    must(!image || (image.length <= 480000 && /^data:image\/(jpeg|png|webp);base64,/.test(image)), "Foto a pa valab oswa li twò lou. Chwazi yon foto pi piti.");
+    const old = await t.get("lc_config/coupon_prize_" + a) || {};
+    t.set("lc_config/coupon_prize_" + a, { title, description, value, image: image || old.image || "", updatedAt: now(), updatedBy: me.email });
+    log(t, id, me, "Prim espesyal koupon " + a, title);
+    return [];
   },
   async "/admin/ticker"(t, me, b, id) {
     const p = "lc_public_messages/" + (b.action === "add" ? id : safe(b.messageId));
@@ -642,83 +789,19 @@ async function marketList(env, me) {
     .filter(o => o.qty > 0).sort((a, b) => b.qty - a.qty);
 }
 Object.assign(routes, {
-  async "/market/offer"(t, me, b) { // units = 0: retire sou mache a
-    fresh(me);
-    const a = assetOf(b.asset), side = b.side === "buy" ? "buy" : "sell", n = Number(b.units);
-    must(Number.isInteger(n) && n >= 0 && n <= 1000000, "Mete yon kantite antye.");
-    const u = await user(t, me.uid);
-    if (side === "sell") must(n * 100 <= (u["c_" + a] || 0), "Ou pa gen kantite koupon sa a.");
-    else if (n) { const price = (await t.get("lc_config/coupon_prices"))?.[a]; must(price && n * price <= (u.balance || 0), "Balans ou pa sifi oswa pri a poko fikse."); }
-    t.set(`lc_offers/${me.uid}_${a}_${side}`, { uid: me.uid, asset: a, side, units: n, status: n ? "open" : "closed" });
-    return [];
-  },
-  async "/market/trade"(t, me, b, id) {
-    fresh(me);
-    const p = "lc_offers/" + safe(b.offerId), o = await doc(t, p), n = Number(b.units);
-    must(o.status === "open" && o.uid !== me.uid, "Òf sa a pa disponib.");
-    must((await market(t)).status === "active", "Konpetisyon an fèmen.");
-    const owner = await user(t, o.uid), price = (await t.get("lc_config/coupon_prices"))?.[o.asset] || 0;
-    await user(t, me.uid);
-    const max = available(o, owner, price);
-    must(Number.isInteger(n) && n > 0 && n <= max, `Disponib: ${max}.`);
-    const buyer = o.side === "sell" ? me.uid : o.uid, seller = o.side === "sell" ? o.uid : me.uid;
-    await couponSale(t, buyer, seller, o.asset, n * 100, n * price, id);
-    const left = o.units - n;
-    t.set(p, { units: left, status: left > 0 ? "open" : "closed" });
-    return [[o.uid, `Mache koupon: ${n} ${o.asset} ${o.side === "sell" ? "vann" : "achte"} (${G(n * price)}).`], [me.uid, "Tranzaksyon koupon an fèt."]];
-  }
+  async "/market/offer"() { throw new Fail("Mache a kounye a otomatik. Sèvi ak seksyon Mache koupon an.", 410); },
+  async "/market/trade"() { throw new Fail("Tranzaksyon yo fèt otomatikman; pa gen acha manyèl ankò.", 410); }
 });
 
 async function notify(env, list) {
-  for (const [uid, text] of list) {
-    if (!uid) continue;
-    const token = await atomic(env, async t => (await t.get("lc_users/" + uid))?.fcmToken);
-    if (token) await fetch(`https://fcm.googleapis.com/v1/projects/${PID}/messages:send`, {
-      method: "POST", headers: { Authorization: "Bearer " + await google(env), "Content-Type": "application/json" },
-      body: JSON.stringify({ message: { token, notification: { title: "LABEACASH", body: text, image: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png" },
-        webpush: { notification: { icon: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png", badge: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png", image: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png" } },
-        android: { notification: { image: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png" } } } })
-    });
-  }
-}
-
-// Enskripsyon: Turnstile + 3 pa jou pa koneksyon + yon sèl kont pa telefòn
-async function register(req, env) {
-  const b = await req.json(), ip = req.headers.get("CF-Connecting-IP") || "?";
-  const check = await (await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST",
-    body: new URLSearchParams({ secret: env.TURNSTILE_SECRET, response: String(b.captcha), remoteip: ip }) })).json();
-  must(check.success, "Verifikasyon sekirite a echwe.", 403);
-  const clean = (v, n = 120) => String(v || "").trim().slice(0, n);
-  const phone = clean(b.phone).replace(/\D/g, "").slice(-8), name = clean(b.name), nif = clean(b.nif, 30).replace(/\s/g, "").toUpperCase();
-  must(name && phone.length === 8 && clean(b.password, 100).length >= 8, "Non, telefòn (8 chif) ak modpas (8 karaktè) obligatwa.");
-  for (const p of [b.idPhoto, b.selfie]) must(typeof p === "string" && p.startsWith("data:image/jpeg") && p.length < 400000, "Foto a manke oswa li twò gwo.");
-  const hash = b64u(await crypto.subtle.digest("SHA-256", enc.encode(ip + new Date().toISOString().slice(0, 10))));
-  await atomic(env, async t => {
-    const r = await t.get("lc_rate/" + hash);
-    must((r?.n || 0) < 3, "Twòp demann. Eseye demen.", 429);
-    must(!(await t.get("lc_phones/" + phone)), "Nimewo sa a deja enskri.", 409);
-    if (nif) must(!(await t.get("lc_nifs/" + nif)), "NIF sa a deja itilize sou yon lòt kont.", 409);
-    t.set("lc_rate/" + hash, { n: (r?.n || 0) + 1 });
-  });
-  const idt = async method => (await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${env.FIREBASE_API_KEY}`, {
-    method: "POST", headers: { "Content-Type": "application/json", Referer: ((env.ALLOWED_ORIGINS || env.ALLOWED_ORIGIN || "").split(",")[0].trim() || "https://labeacash.netlify.app") + "/" },
-    body: JSON.stringify({ email: clean(b.email), password: b.password, returnSecureToken: true }) })).json();
-  // Kreye kont lan ak dwa admin (enskripsyon piblik ka rete fèmen)
-  let a = await (await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${PID}/accounts`, {
-    method: "POST", headers: { Authorization: "Bearer " + await google(env), "Content-Type": "application/json" },
-    body: JSON.stringify({ email: clean(b.email), password: b.password }) })).json();
-  if (a.error?.message === "EMAIL_EXISTS") a = await idt("signInWithPassword"); // ansyen kont
-  must(a.localId, "Nou pa ka kreye kont lan. Kòd: " + (a.error?.message || "enkoni"));
-  await atomic(env, async t => {
-    await once(t, "lc_users/" + a.localId);
-    await once(t, "lc_phones/" + phone);
-    t.set("lc_phones/" + phone, { uid: a.localId });
-    if (nif) t.set("lc_nifs/" + nif, { uid: a.localId });
-    const refPhone = clean(b.ref, 12).replace(/\D/g, "").slice(-8);
-    const refRecord = refPhone ? await t.get("lc_phones/" + refPhone) : null;
-    t.set("lc_users/" + a.localId, { name, phone, email: clean(b.email), address: clean(b.address), nif, parent: clean(b.parent), refPhone, referralUid: refRecord?.uid && refRecord.uid !== a.localId ? refRecord.uid : null,
-      role: "client", status: "pending", balance: 0, reserve: 0, commission: 0, bossUid: null, createdAt: new Date().toISOString() });
-    t.set("lc_ids/" + a.localId, { idPhoto: b.idPhoto, selfie: b.selfie });
+  const todo = list.filter(x => x[0]).slice(0, 35);
+  if (!todo.length) return;
+  const r = await fs(env, DB + ":batchGet", { documents: [...new Set(todo.map(x => `${DB}/lc_users/${x[0]}`))] });
+  const tokens = Object.fromEntries(r.filter(x => x.found).map(x => [x.found.name.split("/").pop(), plain(x.found.fields).fcmToken]));
+  const auth = "Bearer " + await google(env);
+  for (const [uid, text] of todo) if (tokens[uid]) await fetch(`https://fcm.googleapis.com/v1/projects/${PID}/messages:send`, {
+    method: "POST", headers: { Authorization: auth, "Content-Type": "application/json" },
+    body: JSON.stringify({ message: { token: tokens[uid], notification: { title: "LABEACASH", body: text } } })
   });
 }
 
@@ -765,7 +848,7 @@ export default {
       const id = me.uid + "_" + b.requestId;
       if (path === "/market/list") return reply({ ok: true, data: await marketList(env, me) });
       if (path === "/coupon/market") return reply({ ok: true, data: await view(env, me) });
-      const msgs = await atomic(env, async t => {
+      let msgs = await atomic(env, async t => {
         await once(t, "lc_req/" + id);
         if (b.phone) { // chwazi moun lan pa telefòn
           const p = await t.get("lc_phones/" + String(b.phone).replace(/\D/g, "").slice(-8));
@@ -776,6 +859,18 @@ export default {
         t.set("lc_req/" + id, { path });
         return out;
       });
+      if (["/coupon/order", "/admin/cash", "/admin/balance", "/transfer", "/agent/deposit"].includes(path)) {
+        // Re-match otomatik lè lajan antre. Yon dezyèm pasaj apre commit la garanti de òf ki rive prèske ansanm jwenn youn lòt.
+        try {
+          const extra = await atomic(env, async t => {
+            if ((await market(t)).status !== "active") return { messages: [], matched: 0 };
+            const orders = await queryOrderBook(env, 500);
+            return matchCouponOrders(t, env, orders, id + "_retry");
+          });
+          msgs = [...msgs, ...extra.messages];
+          if (extra.matched && path === "/coupon/order") b._data = { matched: (b._data?.matched || 0) + extra.matched, message: `Sistèm nan egzekite ${(b._data?.matched || 0) + extra.matched} match otomatik.` };
+        } catch (e) { console.error("Coupon matching follow-up", e); }
+      }
       ctx.waitUntil(notify(env, msgs).catch(() => {}));
       return reply({ ok: true, id, data: b._data });
     } catch (e) {
