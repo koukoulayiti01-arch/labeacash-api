@@ -434,7 +434,7 @@ Object.assign(routes, {
     const u = await user(t, me.uid, false);
     must((u.openReq || 0) < 3, "Ou gen 3 rekèt k ap tann Admin.");
     t.set("lc_users/" + me.uid, { openReq: (u.openReq || 0) + 1 });
-    t.set("lc_requests/" + id, { uid: me.uid, text: need(String(b.text || "").slice(0, 1000), "Ekri rekèt la."), status: "open", at: now() });
+    t.set("lc_requests/" + id, { app: u.app || "", uid: me.uid, text: need(String(b.text || "").slice(0, 1000), "Ekri rekèt la."), status: "open", at: now() });
     return [];
   },
   async "/admin/request"(t, me, b) {
@@ -820,7 +820,7 @@ Object.assign(routes, {
 });
 
 // ===== Klonaj: apps lòt Mikwokredi =====
-const APP_ALLOWED = ["/transfer", "/confirm", "/token", "/profile/photo", "/agent/deposit", "/agent/withdraw", "/boss/reserve", "/boss/nominate", "/agent/apply-boss"];
+const APP_ALLOWED = ["/transfer", "/confirm", "/token", "/profile/photo", "/agent/deposit", "/agent/withdraw", "/boss/reserve", "/boss/nominate", "/agent/apply-boss", "/report", "/request/create"];
 const microId = app => app ? "micro_app_" + app : "micro";
 const monthsAfter = (anchor, n) => { const d = new Date(anchor), day = d.getUTCDate(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + n);
   d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate())); return d.getTime(); };
@@ -942,7 +942,7 @@ async function appFee(t, a, type, amount, withAgent) {
   const requestedAgent = withAgent
     ? Math.max(0, feePart(a, type, "Agent", amount, Math.round(base * 0.6)))
     : 0;
-  const requestedMicro = Math.max(0, feePart(a, type, "Micro", amount, available));
+  const requestedMicro = Math.max(0, feePart(a, type, "Micro", amount, withAgent ? Math.round(base * 0.3) : available));
 
   // Si paramèt yo depase rès frè a, redwi yo pwopòsyonèlman.
   // Si yo pa rive nan rès frè a, mete tout rès la nan Mikwokredi.
@@ -1059,6 +1059,71 @@ Object.assign(routes, {
   }
 });
 
+// ===== Signalman, modifye kliyan, konsòl done =====
+const DATA_COLS = ["lc_tx", "lc_cash", "lc_proofs", "lc_ids", "lc_requests", "lc_reports", "lc_archive", "lc_log"];
+Object.assign(routes, {
+  async "/report"(t, me, b, id) {
+    const u = await user(t, me.uid, false);
+    t.set("lc_reports/" + id, { uid: me.uid, name: u.name, phone: u.phone, app: u.app || "", text: need(String(b.text || "").trim().slice(0, 1000), "Ekri sa k pa bon an."), at: now() });
+    return [];
+  },
+  async "/admin/edit-user"(t, me, b, id, env) {
+    const u = await user(t, b.uid, false), d = {}, auth = {};
+    if (b.name) { d.name = String(b.name).trim().slice(0, 80); auth.displayName = d.name; }
+    if (b.email) { must(/^\S+@\S+\.\S+$/.test(b.email), "Imèl la pa bon."); d.email = auth.email = String(b.email).trim().toLowerCase(); }
+    if (b.password) { must(String(b.password).length >= 8, "Modpas: 8 karaktè."); auth.password = String(b.password); }
+    if (b.newPhone) {
+      const p = String(b.newPhone).replace(/\D/g, "").slice(-8);
+      must(p.length === 8, "Telefòn pa bon.");
+      if (p !== u.phone) { await once(t, "lc_phones/" + p); t.set("lc_phones/" + p, { uid: b.uid }); t.del("lc_phones/" + u.phone); d.phone = p; }
+    }
+    must(Object.keys(d).length || auth.password, "Pa gen chanjman.");
+    if (Object.keys(auth).length) {
+      const r = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${PID}/accounts:update`, { method: "POST",
+        headers: { Authorization: "Bearer " + await google(env), "Content-Type": "application/json" }, body: JSON.stringify({ localId: b.uid, ...auth }) });
+      const j = await r.json(); must(r.ok, "Firebase: " + (j.error?.message || r.status));
+    }
+    if (Object.keys(d).length) t.set("lc_users/" + b.uid, d);
+    return [[b.uid, "Admin mete enfòmasyon kont ou ajou."]];
+  },
+  async "/admin/data-delete"(t, me, b) {
+    must(DATA_COLS.includes(b.col), "Koleksyon sa a pa ka efase.");
+    need(String(b.reason || "").trim(), "Ekri rezon an.");
+    const path = b.col + "/" + safe(b.docId);
+    await doc(t, path); t.del(path);
+    return [];
+  }
+});
+
+// ===== Sipò ak bandeau pa app =====
+Object.assign(routes, {
+  async "/app/support"(t, me, b, id, env) { // lis rekèt kliyan app la
+    await ownApp(t, me, b.app);
+    const open = (await query(env, "lc_requests", "status", "EQUAL", "open", 200)).filter(x => x.app === b.app);
+    const msgs = (await query(env, "lc_public_messages", "on", "EQUAL", true, 100)).filter(x => x.app === b.app);
+    b._data = { requests: open.map(x => ({ id: x.path.split("/")[1], text: x.text })), messages: msgs.map(x => ({ id: x.path.split("/")[1], text: x.text })) };
+    return [];
+  },
+  async "/app/request-done"(t, me, b) {
+    await ownApp(t, me, b.app);
+    const p = "lc_requests/" + safe(b.reqId), r = await doc(t, p);
+    must(r.app === b.app && r.status === "open", "Rekèt sa a pa valab.");
+    const u = await user(t, r.uid, false);
+    t.set("lc_users/" + r.uid, { openReq: Math.max(0, (u.openReq || 0) - 1) });
+    t.set(p, { status: "seen" });
+    return [[r.uid, "Rekèt ou resevwa."]];
+  },
+  async "/app/ticker"(t, me, b, id) {
+    await ownApp(t, me, b.app);
+    if (b.messageId) {
+      const p = "lc_public_messages/" + safe(b.messageId);
+      must((await doc(t, p)).app === b.app, "Mesaj sa a pa pou app ou.");
+      t.del(p);
+    } else t.set("lc_public_messages/" + id, { app: b.app, on: true, text: need(String(b.text || "").trim().slice(0, 220), "Ekri mesaj la.") });
+    return [];
+  }
+});
+
 async function notify(env, list) {
   const todo = list.filter(x => x[0]).slice(0, 35);
   if (!todo.length) return;
@@ -1145,7 +1210,7 @@ export default {
         const a = r.found ? plain(r.found.fields) : null;
         return reply({ ok: true, data: a ? { name: a.name, logo: a.logo || "" } : null });
       }
-      if (req.method === "GET" && path === "/public/messages") return reply({ ok: true, data: (await query(env, "lc_public_messages", "on", "EQUAL", true, 20)).map(x => ({ text: x.text })) });
+      if (req.method === "GET" && path === "/public/messages") return reply({ ok: true, data: (await query(env, "lc_public_messages", "on", "EQUAL", true, 100)).filter(x => (x.app || "") === (new URL(req.url).searchParams.get("app") || "")).map(x => ({ text: x.text })) });
       if (req.method === "GET") return reply({ ok: true, version: "labeacash-v3" });
       if (req.method === "POST" && path === "/archive") { // rechèch nan achiv
         const a = await req.json();
@@ -1179,6 +1244,7 @@ export default {
         const out = await routes[path](t, me, b, id, env);
         must(t.apps.size < 2 || path === "/transfer" || path === "/admin/x" || path.startsWith("/app/"), "Operasyon ant 2 app pa otorize.", 403);
         t.set("lc_req/" + id, { path });
+        if (/^\/(admin|app)\//.test(path)) t.set("lc_log/a_" + id, { action: path + (b.col ? " " + b.col : "") + (b.amount ? " " + b.amount : ""), reason: String(b.reason || ""), uid: String(b.uid || b.agentUid || b.docId || ""), by: me.email, at: now() });
         return out;
       });
       if (["/coupon/order", "/admin/cash", "/admin/balance", "/transfer", "/agent/deposit"].includes(path)) {
