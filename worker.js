@@ -106,7 +106,7 @@ function add(t, path, u, key, n) {
   must(next >= 0, "Balans la pa sifi.");
   t.set(path, { [key]: next });
 }
-const bump = async (t, uid, key, n) => add(t, "lc_users/" + uid, await user(t, uid, false), key, n);
+const bump = async (t, uid, key, n) => { const u = await user(t, uid, false); t.apps?.add(u.app || ""); add(t, "lc_users/" + uid, u, key, n); };
 const wallet = async (t, name, n) => add(t, "lc_system/" + name, await t.get("lc_system/" + name), "balance", n);
 
 async function feeOf(t, type, amount) {
@@ -161,24 +161,36 @@ async function staff(t, me) {
 }
 
 async function deposit(t, agent, client, amount, id) {
-  const fee = await feeOf(t, "deposit", amount);
+  const cu = await user(t, client), app = cu.app || "";
+  if (agent) must(((await user(t, agent)).app || "") === app, "Ajan ak kliyan dwe nan menm app.", 403);
+  else must(!app, "Se Root app la ki pou fè depo sa a.", 403);
+  const f = app ? await appFee(t, await getApp(t, app), "deposit", amount, true) : null;
+  const fee = f ? f.total : await feeOf(t, "deposit", amount);
   must(fee < amount, "Montan an twò piti.");
-  await user(t, client);
   if (agent) await bump(t, agent, "reserve", -amount);
   await bump(t, client, "balance", amount - fee);
-  await share(t, fee, agent, client);
+  if (f) await appPay(t, f, app, app, agent, client); else await share(t, fee, agent, client);
   record(t, id, { type: "deposit", parties: [client, agent || "root"], amount, fee });
 }
 
 async function payWalletTo(t, me, recipientUid, amountInput, feeType, txType, id, requireMerchant = false) {
   const amount = cents(amountInput);
   must(recipientUid && recipientUid !== me.uid, "Destinatè a pa valab.");
-  await user(t, me.uid); const recipient = await user(t, recipientUid);
+  const sender = await user(t, me.uid); const recipient = await user(t, recipientUid);
+  const from = sender.app || "", to = recipient.app || "";
+  if (from || to) {
+    must(txType === "transfer", "Se transfè sèlman ki posib ak app sa a.", 403);
+    if (from) await getApp(t, from);
+    if (to && to !== from) await getApp(t, to);
+    if (from !== to) must(from && to && csv((await getApp(t, from)).allies).includes(to), "De app sa yo poko alye.", 403);
+  }
   if (requireMerchant) must(recipient.merchant === true, "QR sa a pa pou yon biznis afilye.", 403);
-  const fee = await feeOf(t, feeType, amount);
+  if (from && from !== to) await dayLimit(t, from, to, amount);
+  const f = from ? await appFee(t, await getApp(t, from), "transfer", amount, false) : null;
+  const fee = f ? f.total : await feeOf(t, feeType, amount);
   await bump(t, me.uid, "balance", -amount - fee);
   await bump(t, recipientUid, "balance", amount);
-  await share(t, fee, null, me.uid);
+  if (f) await appPay(t, f, from, to, null, me.uid); else await share(t, fee, null, me.uid);
   record(t, id, { type: txType, parties: [me.uid, recipientUid], amount, fee, feeType });
   return [[me.uid, `Peman ${G(amount)} fèt. Frè: ${G(fee)}.`], [recipientUid, `Ou resevwa peman ${G(amount)}.`]];
 }
@@ -206,15 +218,29 @@ const routes = {
     return [[b.clientUid, `Konfime retrè ${G(amount)} a ak modpas ou.`]];
   },
   async "/confirm"(t, me, b) {
+    const op0 = await t.get("lc_ops/" + String(b.opId).replace(/[^\w-]/g, ""));
+    if (op0?.app) {
+      fresh(me);
+      must(op0.clientUid === me.uid && op0.status === "pending" && op0.expires > Date.now(), "Demann sa a pa valab ankò.");
+      await getApp(t, op0.app); await user(t, me.uid);
+      await bump(t, me.uid, "balance", -op0.amount); await wallet(t, microId(op0.app), op0.amount);
+      const oid = String(b.opId).replace(/[^\w-]/g, "");
+      t.set("lc_ops/" + oid, { status: "done" });
+      record(t, oid, { type: "withdraw", parties: [me.uid, "app:" + op0.app], amount: op0.amount, fee: 0 });
+      return [[me.uid, `Retrè ${G(op0.amount)} fèt.`]];
+    }
     must(Date.now() / 1000 - me.authTime < 120, "Antre modpas ou ankò.", 401);
     const path = "lc_ops/" + String(b.opId).replace(/[^\w-]/g, ""), op = await t.get(path);
     must(op && op.clientUid === me.uid && op.status === "pending" && op.expires > Date.now(), "Demann sa a pa valab ankò.");
     await user(t, me.uid);
     if (op.agentUid) await user(t, op.agentUid);
-    const fee = await feeOf(t, "withdraw", op.amount);
+    const app = (await user(t, me.uid)).app || "";
+    if (op.agentUid) must(((await user(t, op.agentUid)).app || "") === app, "Ajan ak kliyan dwe nan menm app.", 403);
+    const f = app ? await appFee(t, await getApp(t, app), "withdraw", op.amount, !!op.agentUid) : null;
+    const fee = f ? f.total : await feeOf(t, "withdraw", op.amount);
     await bump(t, me.uid, "balance", -op.amount - fee);
     if (op.agentUid) await bump(t, op.agentUid, "reserve", op.amount);
-    await share(t, fee, op.agentUid, me.uid);
+    if (f) await appPay(t, f, app, app, op.agentUid, me.uid); else await share(t, fee, op.agentUid, me.uid);
     t.set(path, { status: "done" });
     record(t, path.split("/")[1], { type: "withdraw", parties: [me.uid, op.agentUid || "root"], amount: op.amount, fee });
     return [[me.uid, `Retrè ${G(op.amount)} fèt. Frè: ${G(fee)}.`], [op.agentUid, `Retrè ${G(op.amount)} konfime. Bay kliyan an kach la.`]];
@@ -793,6 +819,246 @@ Object.assign(routes, {
   async "/market/trade"() { throw new Fail("Tranzaksyon yo fèt otomatikman; pa gen acha manyèl ankò.", 410); }
 });
 
+// ===== Klonaj: apps lòt Mikwokredi =====
+const APP_ALLOWED = ["/transfer", "/confirm", "/token", "/profile/photo", "/agent/deposit", "/agent/withdraw", "/boss/reserve", "/boss/nominate", "/agent/apply-boss"];
+const microId = app => app ? "micro_app_" + app : "micro";
+const monthsAfter = (anchor, n) => { const d = new Date(anchor), day = d.getUTCDate(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + n);
+  d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate())); return d.getTime(); };
+const csv = s => (s || "").split(",").filter(Boolean);
+async function getApp(t, slug, active = true) {
+  const a = await doc(t, "lc_apps/" + safe(slug));
+  must(!active || Date.now() < a.paidUntil, "Abònman app sa a ekspire.", 402);
+  return a;
+}
+async function ownApp(t, me, slug, active = true) {
+  const a = await getApp(t, slug, active);
+  must(csv(a.roots).includes(me.uid), "Ou pa Root app sa a.", 403);
+  return a;
+}
+// Frè transfè ki touche yon app: 40% LABEA, 60% Mikwokredi (50/50 si 2 app alye)
+async function appShare(t, fee, from, to) {
+  const lab = Math.round(fee * 0.4), rest = fee - lab, half = from === to ? rest : Math.floor(rest / 2);
+  await wallet(t, "labea", lab);
+  await wallet(t, microId(from), from === to ? rest : rest - half);
+  if (from !== to) await wallet(t, microId(to), half);
+}
+async function appList(env, me) {
+  const apps = await query(env, "lc_apps", "status", "EQUAL", "active", 200);
+  const slug = a => a.path.split("/")[1];
+  const mine = apps.filter(a => csv(a.roots).includes(me.uid));
+  const paths = ["lc_config/clone", ...mine.map(a => "lc_system/" + microId(slug(a)))];
+  const r = await fs(env, DB + ":batchGet", { documents: paths.map(p => `${DB}/${p}`) });
+  const d = Object.fromEntries(r.filter(x => x.found).map(x => [x.found.name.split("/documents/")[1], plain(x.found.fields)]));
+  return { price: d["lc_config/clone"] || {}, expired: me.root ? apps.filter(a => Date.now() >= a.paidUntil).map(a => ({ slug: slug(a), name: a.name })) : [], all: apps.map(a => ({ slug: slug(a), name: a.name })),
+    mine: mine.map(a => ({ slug: slug(a), name: a.name, paidUntil: a.paidUntil, allies: csv(a.allies), incoming: csv(a.incoming), micro: d["lc_system/" + microId(slug(a))]?.balance || 0 })) };
+}
+Object.assign(routes, {
+  async "/admin/app-price"(t, me, b) {
+    const creation = Math.round(Number(b.creation) * 100), monthly = Math.round(Number(b.monthly) * 100);
+    must(creation > 0 && monthly > 0, "Mete 2 pri yo.");
+    t.set("lc_config/clone", { creation, monthly });
+    return [];
+  },
+  async "/app/create"(t, me, b, id, env) {
+    fresh(me);
+    const slug = String(b.slug || "").toLowerCase();
+    must(/^[a-z0-9]{3,20}$/.test(slug), "Non adrès la: 3 a 20 lèt oswa chif.");
+    await once(t, "lc_apps/" + slug);
+    const roots = [];
+    for (const email of [b.email1, b.email2]) {
+      const [u] = await query(env, "lc_users", "email", "EQUAL", String(email || "").trim(), 1);
+      must(u && u.status === "active" && !u.app, `${email} dwe yon kliyan LABEACash ki apwouve.`);
+      roots.push(u.path.split("/")[1]);
+    }
+    must(roots[0] !== roots[1] && roots.includes(me.uid), "Mete 2 imèl diferan, youn dwe pa w.");
+    const price = await doc(t, "lc_config/clone"), pay = price.creation + price.monthly, anchor = Date.now();
+    await bump(t, me.uid, "balance", -pay); await wallet(t, "labea", pay);
+    t.set("lc_apps/" + slug, { name: String(b.name || slug).slice(0, 40), roots: roots.join(","), allies: "", incoming: "", anchor, periods: 1, paidUntil: monthsAfter(anchor, 1), status: "active" });
+    record(t, id, { type: "app_create", parties: [me.uid], amount: pay, fee: 0 });
+    return roots.map(u => [u, `App ${slug} la kreye.`]);
+  },
+  async "/app/renew"(t, me, b, id) {
+    fresh(me);
+    const a = await ownApp(t, me, b.app, false), price = (await doc(t, "lc_config/clone")).monthly;
+    await bump(t, me.uid, "balance", -price); await wallet(t, "labea", price);
+    t.set("lc_apps/" + b.app, { periods: a.periods + 1, paidUntil: monthsAfter(a.anchor, a.periods + 1) });
+    record(t, id, { type: "app_renew", parties: [me.uid], amount: price, fee: 0 });
+    return [];
+  },
+  async "/app/recharge"(t, me, b, id) {
+    fresh(me); await ownApp(t, me, b.app);
+    const n = cents(b.amount);
+    await bump(t, me.uid, "balance", -n); await wallet(t, microId(b.app), n);
+    record(t, id, { type: "app_recharge", parties: [me.uid], amount: n, fee: 0 });
+    return [];
+  },
+  async "/app/cashout"(t, me, b, id) {
+    fresh(me); await ownApp(t, me, b.app, false);
+    const n = cents(b.amount);
+    await wallet(t, microId(b.app), -n); await bump(t, me.uid, "balance", n);
+    record(t, id, { type: "app_cashout", parties: [me.uid], amount: n, fee: 0 });
+    return [];
+  },
+  async "/app/credit"(t, me, b, id) { // lajan soti sou Mikwokredi app la
+    fresh(me); await ownApp(t, me, b.app);
+    const n = cents(b.amount), u = await user(t, b.uid);
+    must(u.app === b.app, "Moun sa a pa kliyan app ou a.");
+    await wallet(t, microId(b.app), -n); await bump(t, b.uid, "balance", n);
+    record(t, id, { type: "deposit", parties: [b.uid, "app:" + b.app], amount: n, fee: 0 });
+    return [[b.uid, `Ou resevwa ${G(n)}.`]];
+  },
+  async "/app/debit"(t, me, b, id) { // kliyan an dwe konfime ak modpas li
+    await ownApp(t, me, b.app);
+    const n = cents(b.amount), u = await user(t, b.uid);
+    must(u.app === b.app, "Moun sa a pa kliyan app ou a.");
+    t.set("lc_ops/" + id, { clientUid: b.uid, app: b.app, amount: n, status: "pending", expires: Date.now() + 300000 });
+    return [[b.uid, `Konfime retrè ${G(n)} a ak modpas ou.`]];
+  },
+  async "/app/ally"(t, me, b) {
+    const a = await ownApp(t, me, b.app), o = await getApp(t, b.other);
+    must(b.app !== b.other, "Chwazi yon lòt app.");
+    const set = (slug, x, key, other, add) => { const list = csv(x[key]).filter(v => v !== other); if (add) list.push(other); t.set("lc_apps/" + slug, { [key]: list.join(",") }); };
+    if (b.action === "request") { must(!csv(a.allies).includes(b.other), "Nou deja alye."); set(b.other, o, "incoming", b.app, true); }
+    else if (b.action === "approve" || b.action === "refuse") {
+      must(csv(a.incoming).includes(b.other), "Pa gen demann.");
+      set(b.app, a, "incoming", b.other, false);
+      if (b.action === "approve") { set(b.app, await getApp(t, b.app), "allies", b.other, true); set(b.other, o, "allies", b.app, true); }
+    } else if (b.action === "end") { set(b.app, a, "allies", b.other, false); set(b.other, o, "allies", b.app, false); }
+    else must(false, "Aksyon pa bon.");
+    return csv(o.roots).map(u => [u, `Alyans ak ${b.app}: ${b.action}.`]);
+  }
+});
+
+// Frè yon app: pati LABEA fiks (selon frè LABEACash), app la fikse pati Mikwokredi ak ajan
+const feePart = (a, type, part, amount, fallback) => {
+  const v = a[type + part]; if (!Number.isInteger(v)) return fallback;
+  return a[type + part + "Mode"] === "fixed" ? v : Math.round(amount * v / 10000);
+};
+async function appFee(t, a, type, amount, withAgent) {
+  // LABEA kenbe pati fiks li; rès frè a dwe distribye nèt ant Mikwokredi ak ajan.
+  const base = await feeOf(t, type, amount);
+  const lab = Math.round(base * (withAgent ? 0.1 : 0.4));
+  const available = Math.max(0, base - lab);
+  const requestedAgent = withAgent
+    ? Math.max(0, feePart(a, type, "Agent", amount, Math.round(base * 0.6)))
+    : 0;
+  const requestedMicro = Math.max(0, feePart(a, type, "Micro", amount, available));
+
+  // Si paramèt yo depase rès frè a, redwi yo pwopòsyonèlman.
+  // Si yo pa rive nan rès frè a, mete tout rès la nan Mikwokredi.
+  let agent = requestedAgent;
+  let micro = requestedMicro;
+  const requestedTotal = requestedAgent + requestedMicro;
+  if (requestedTotal > available && requestedTotal > 0) {
+    agent = Math.floor(available * requestedAgent / requestedTotal);
+    micro = available - agent; // santim ki rete a pa pèdi.
+  } else {
+    micro = available - agent; // tout rès frè a ale nan Mikwokredi.
+  }
+  return { lab, micro, agent, total: lab + micro + agent };
+}
+async function appPay(t, f, from, to, agentUid, customerUid) {
+  await wallet(t, "labea", f.lab);
+
+  // Chak app klone gen pwòp referans pa li. Referan an touche mwatye
+  // nan pati Mikwokredi tranzaksyon app sa a; sa pa ajoute frè sou kliyan an.
+  let microPool = f.micro;
+  if (customerUid && from) {
+    const customer = await user(t, customerUid, false);
+    let refUid = customer.appReferralUid || null;
+    if (!refUid && customer.referralUid) {
+      const legacyRef = await user(t, customer.referralUid, false);
+      if (legacyRef?.app === from) refUid = customer.referralUid;
+    }
+    if (refUid && refUid !== customerUid) {
+      const referrer = await user(t, refUid, false);
+      if (referrer?.app === from) {
+        const referralPart = Math.floor(microPool / 2);
+        if (referralPart > 0) {
+          await bump(t, refUid, "balance", referralPart);
+          microPool -= referralPart;
+        }
+      }
+    }
+  }
+
+  const half = from === to ? 0 : Math.floor(microPool / 2);
+  await wallet(t, microId(from), microPool - half);
+  if (from !== to) await wallet(t, microId(to), half);
+  if (!agentUid || !f.agent) return;
+  const ag = await user(t, agentUid, false), boss = ag.bossUid ? Math.round(f.agent / 3) : 0;
+  await bump(t, agentUid, "commission", f.agent - boss);
+  if (boss) await bump(t, ag.bossUid, "commission", boss);
+}
+async function dayLimit(t, from, to, amount) {
+  const a = await getApp(t, from), b = await getApp(t, to);
+  const limits = [a.dayLimit, b.dayLimit].filter(x => x > 0);
+  const key = `lc_day/${from}_${to}_${new Date(Date.now() - 5 * 3600000).toISOString().slice(0, 10)}`;
+  const total = ((await t.get(key))?.total || 0) + amount;
+  must(!limits.length || total <= Math.min(...limits), "Limit transfè pa jou ant 2 app sa yo depase.", 403);
+  t.set(key, { total });
+}
+async function member(t, app, uid) {
+  const u = await user(t, uid);
+  must(u.app === app, "Moun sa a pa kliyan app ou a.");
+  return u;
+}
+Object.assign(routes, {
+  async "/app/settings"(t, me, b) { // frè, limit, logo
+    await ownApp(t, me, b.app);
+    const d = {};
+    if (b.type) {
+      must(["transfer", "deposit", "withdraw"].includes(b.type) && ["Micro", "Agent"].includes(b.part) && ["pct", "fixed"].includes(b.mode), "Frè pa bon.");
+      const v = Math.round(Number(b.value) * 100);
+      must(v >= 0 && (b.mode !== "pct" || v <= 2000), "Valè a pa bon (maksimòm 20%).");
+      d[b.type + b.part] = v; d[b.type + b.part + "Mode"] = b.mode;
+    }
+    if (b.dayLimit !== undefined) { d.dayLimit = Math.round(Number(b.dayLimit) * 100); must(d.dayLimit >= 0, "Limit pa bon."); }
+    if (b.logo !== undefined) { must(!b.logo || /^https:\/\/i\.postimg\.cc\/[\w.\/-]+$/.test(b.logo), "Sèvi ak yon Direct link postimg."); d.logo = b.logo.slice(0, 300); }
+    t.set("lc_apps/" + b.app, d);
+    return [];
+  },
+  async "/app/role"(t, me, b) {
+    await ownApp(t, me, b.app);
+    const u = await member(t, b.app, b.uid);
+    must(["client", "agent", "boss"].includes(b.role), "Wòl pa bon.");
+    must(b.role !== "client" || (!u.reserve && !u.commission), "Retire rezèv la ak komisyon an anvan.");
+    const d = { role: b.role, pendingRole: null, pendingBoss: null };
+    if (b.role === "agent" && u.pendingBoss) d.bossUid = u.pendingBoss;
+    if (b.role !== "agent") d.bossUid = null;
+    t.set("lc_users/" + b.uid, d);
+    return [[b.uid, `Wòl ou: ${b.role}.`]];
+  },
+  async "/app/reserve"(t, me, b, id) { // + soti sou Mikwokredi; - tounen ladan
+    fresh(me); await ownApp(t, me, b.app);
+    const u = await member(t, b.app, b.uid), n = Math.round(Number(b.amount) * 100);
+    must(u.role !== "client" && Number.isSafeInteger(n) && n, "Ajan oswa montan pa bon.");
+    await wallet(t, microId(b.app), -n); await bump(t, b.uid, "reserve", n);
+    record(t, id, { type: "reserve", parties: [b.uid], amount: n, fee: 0 });
+    return [[b.uid, "Rezèv ou chanje."]];
+  },
+  async "/app/commission"(t, me, b) {
+    await ownApp(t, me, b.app); await member(t, b.app, b.uid);
+    const n = cents(b.amount);
+    await bump(t, b.uid, "commission", -n); await bump(t, b.uid, "balance", n);
+    return [[b.uid, `Komisyon ${G(n)} antre sou balans ou.`]];
+  },
+  async "/app/move"(t, me, b, id, env) { // app ki ekspire: voye kliyan yo yon lòt kote
+    const a = await getApp(t, b.app, false), to = String(b.to || "");
+    must(me.root || csv(a.roots).includes(me.uid), "Ou pa otorize.", 403);
+    must(Date.now() >= a.paidUntil, "App la poko ekspire.");
+    if (to) { must(to !== b.app, "Chwazi yon lòt app."); await getApp(t, to); }
+    const list = await query(env, "lc_users", "app", "EQUAL", safe(b.app), 18); // limit 50 sou-demann
+    for (const x of list) {
+      const uid = x.path.split("/")[1], u = await t.get("lc_users/" + uid);
+      if (u.reserve) await wallet(t, microId(b.app), u.reserve);
+      t.set("lc_users/" + uid, { app: to, role: "client", bossUid: null, reserve: 0, commission: 0, balance: (u.balance || 0) + (u.commission || 0) });
+    }
+    b._data = { moved: list.length };
+    return list.slice(0, 30).map(x => [x.path.split("/")[1], `Kont ou deplase sou ${to || "LABEACash"}.`]);
+  }
+});
+
 async function notify(env, list) {
   const todo = list.filter(x => x[0]).slice(0, 35);
   if (!todo.length) return;
@@ -802,6 +1068,51 @@ async function notify(env, list) {
   for (const [uid, text] of todo) if (tokens[uid]) await fetch(`https://fcm.googleapis.com/v1/projects/${PID}/messages:send`, {
     method: "POST", headers: { Authorization: auth, "Content-Type": "application/json" },
     body: JSON.stringify({ message: { token: tokens[uid], notification: { title: "LABEACASH", body: text } } })
+  });
+}
+
+async function register(req, env) {
+  const b = await req.json(), ip = req.headers.get("CF-Connecting-IP") || "?";
+  const check = await (await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST",
+    body: new URLSearchParams({ secret: env.TURNSTILE_SECRET, response: String(b.captcha), remoteip: ip }) })).json();
+  must(check.success, "Verifikasyon sekirite a echwe.", 403);
+  const clean = (v, n = 120) => String(v || "").trim().slice(0, n);
+  const phone = clean(b.phone).replace(/\D/g, "").slice(-8), name = clean(b.name), nif = clean(b.nif, 30).replace(/\s/g, "").toUpperCase();
+  must(name && phone.length === 8 && clean(b.password, 100).length >= 8, "Non, telefòn (8 chif) ak modpas (8 karaktè) obligatwa.");
+  for (const p of [b.idPhoto, b.selfie]) must(typeof p === "string" && p.startsWith("data:image/jpeg") && p.length < 400000, "Foto a manke oswa li twò gwo.");
+  const hash = b64u(await crypto.subtle.digest("SHA-256", enc.encode(ip + new Date().toISOString().slice(0, 10))));
+  await atomic(env, async t => {
+    const r = await t.get("lc_rate/" + hash);
+    must((r?.n || 0) < 3, "Twòp demann. Eseye demen.", 429);
+    must(!(await t.get("lc_phones/" + phone)), "Nimewo sa a deja enskri.", 409);
+    if (nif) must(!(await t.get("lc_nifs/" + nif)), "NIF sa a deja itilize sou yon lòt kont.", 409);
+    t.set("lc_rate/" + hash, { n: (r?.n || 0) + 1 });
+  });
+  const idt = async method => (await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${env.FIREBASE_API_KEY}`, {
+    method: "POST", headers: { "Content-Type": "application/json", Referer: ((env.ALLOWED_ORIGINS || env.ALLOWED_ORIGIN || "").split(",")[0].trim() || "https://labeacash.netlify.app") + "/" },
+    body: JSON.stringify({ email: clean(b.email), password: b.password, returnSecureToken: true }) })).json();
+  // Kreye kont lan ak dwa admin (enskripsyon piblik ka rete fèmen)
+  let a = await (await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${PID}/accounts`, {
+    method: "POST", headers: { Authorization: "Bearer " + await google(env), "Content-Type": "application/json" },
+    body: JSON.stringify({ email: clean(b.email), password: b.password }) })).json();
+  if (a.error?.message === "EMAIL_EXISTS") a = await idt("signInWithPassword"); // ansyen kont
+  must(a.localId, "Nou pa ka kreye kont lan. Kòd: " + (a.error?.message || "enkoni"));
+  const app = clean(b.app, 20).toLowerCase();
+  await atomic(env, async t => {
+    if (app) await getApp(t, app);
+    await once(t, "lc_users/" + a.localId);
+    await once(t, "lc_phones/" + phone);
+    t.set("lc_phones/" + phone, { uid: a.localId });
+    if (nif) t.set("lc_nifs/" + nif, { uid: a.localId });
+    const refPhone = clean(b.ref, 12).replace(/\D/g, "").slice(-8);
+    const refRecord = refPhone ? await t.get("lc_phones/" + refPhone) : null;
+    const refUid = refRecord?.uid && refRecord.uid !== a.localId ? refRecord.uid : null;
+    const refUser = refUid ? await user(t, refUid, false) : null;
+    const appReferralUid = app && refUser?.app === app ? refUid : null;
+    t.set("lc_users/" + a.localId, { name, phone, email: clean(b.email), address: clean(b.address), nif, parent: clean(b.parent), refPhone,
+      referralUid: app ? null : refUid, appReferralUid,
+      role: "client", app, status: "pending", balance: 0, reserve: 0, commission: 0, bossUid: null, createdAt: new Date().toISOString() });
+    t.set("lc_ids/" + a.localId, { idPhoto: b.idPhoto, selfie: b.selfie });
   });
 }
 
@@ -829,6 +1140,11 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     try {
       const path = new URL(req.url).pathname;
+      if (req.method === "GET" && path === "/public/app") {
+        const [r] = await fs(env, DB + ":batchGet", { documents: [`${DB}/lc_apps/${safe(new URL(req.url).searchParams.get("slug"))}`] });
+        const a = r.found ? plain(r.found.fields) : null;
+        return reply({ ok: true, data: a ? { name: a.name, logo: a.logo || "" } : null });
+      }
       if (req.method === "GET" && path === "/public/messages") return reply({ ok: true, data: (await query(env, "lc_public_messages", "on", "EQUAL", true, 20)).map(x => ({ text: x.text })) });
       if (req.method === "GET") return reply({ ok: true, version: "labeacash-v3" });
       if (req.method === "POST" && path === "/archive") { // rechèch nan achiv
@@ -840,12 +1156,13 @@ export default {
         return reply({ ok: true, message: "Demann ou resevwa, n ap chèche." });
       }
       if (req.method === "POST" && path === "/register") { await register(req, env); return reply({ ok: true }); }
-      must(req.method === "POST" && (["/coupon/market", "/market/list"].includes(path) || Object.hasOwn(routes, path)), "Route sa a pa egziste: " + path, 404);
+      must(req.method === "POST" && (["/coupon/market", "/market/list"].includes(path) || Object.hasOwn(routes, path) || path === "/app/list"), "Route sa a pa egziste: " + path, 404);
       const me = await whoami(req, env);
       must(!path.startsWith("/admin/") || me.root, "Admin Root sèlman.", 403);
       const b = await req.json();
       must(/^[\w-]{8,64}$/.test(b.requestId), "requestId obligatwa.");
       const id = me.uid + "_" + b.requestId;
+      if (path === "/app/list") return reply({ ok: true, data: await appList(env, me) });
       if (path === "/market/list") return reply({ ok: true, data: await marketList(env, me) });
       if (path === "/coupon/market") return reply({ ok: true, data: await view(env, me) });
       let msgs = await atomic(env, async t => {
@@ -855,7 +1172,12 @@ export default {
           must(p, "Nimewo sa a pa gen kont.");
           b.merchantUid ??= p.uid; b.clientUid ??= p.uid; b.toUid ??= p.uid; b.uid ??= p.uid;
         }
+        const mine = await t.get("lc_users/" + me.uid);
+        must(!mine?.app || APP_ALLOWED.includes(path), "Fonksyon sa a poko disponib nan app sa a.", 403);
+        if (b.phone && /^\/(agent|boss)\//.test(path)) must(((await t.get("lc_users/" + b.uid))?.app || "") === (mine?.app || ""), "Moun sa a pa nan app ou a.", 403);
+        t.apps = new Set();
         const out = await routes[path](t, me, b, id, env);
+        must(t.apps.size < 2 || path === "/transfer" || path === "/admin/x" || path.startsWith("/app/"), "Operasyon ant 2 app pa otorize.", 403);
         t.set("lc_req/" + id, { path });
         return out;
       });
