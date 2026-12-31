@@ -585,34 +585,21 @@ async function ranking(env, a) {
 // reservedSeller = koupon vandè a te deja rezève lè li te poste òf la.
 async function couponSale(t, buyer, seller, asset, units, price, id, state, reservedSeller) {
   const m = state || await market(t), cfg = await t.get("lc_config/fees");
-  const buyerUser = await user(t, buyer), sellerUser = await user(t, seller);
-  must((buyerUser.app || "") === (sellerUser.app || ""), "Vant koupon an dwe fèt ant kliyan menm app la.", 403);
   const fee = Number.isInteger(cfg?.couponMarketValue) ? await feeOf(t, "couponMarket", price) : 0;
+  const lab = Math.round(fee / 2);
   await bump(t, buyer, "balance", -price - fee);
   await bump(t, seller, "balance", price);
   if (!reservedSeller) await bump(t, seller, "c_" + asset, -units);
+  // Achtè a resevwa 4x koupon, men klasman an konte kantite li te achte/paye a, pa bonis 4x la.
   await bump(t, buyer, "c_" + asset, units * 4);
   await bump(t, buyer, "bought_" + asset, units);
-  if (buyerUser.app) {
-    // App klone a itilize pwòp règ referan li: mwatye pati Mikwokredi a.
-    const app = await getApp(t, buyerUser.app);
-    const split = await appFee(t, app, "couponMarket", price, false);
-    // Kenbe frè final la menm ak frè mache ki te kalkile pou tranzaksyon an.
-    const f = { ...split, total: fee };
-    if (split.total !== fee) {
-      const lab = Math.min(split.lab, fee), rest = fee - lab;
-      f.lab = lab; f.micro = rest; f.agent = 0;
-    }
-    await appPay(t, f, buyerUser.app, buyerUser.app, null, buyer);
-  } else {
-    const lab = Math.round(fee / 2);
-    const ref = buyerUser.referralUid;
-    const bonus = ref && (await t.get("lc_users/" + ref)) ? Math.floor(lab / 2) : 0;
-    if (bonus) await bump(t, ref, "balance", bonus);
-    await wallet(t, "labea", lab - bonus);
-    t.set("lc_market/state", { ["pool_" + asset]: (m["pool_" + asset] || 0) + fee - lab });
-  }
-  record(t, id, { type: "coupon_sale", asset, units, couponsCredited: units * 4, buyerUid: buyer, sellerUid: seller, parties: [buyer, seller], amount: price, fee, app: buyerUser.app || "" });
+  // 50% LABEA, 50% fon prim. Referan achtè a touche mwatye pati LABEA a.
+  const ref = (await t.get("lc_users/" + buyer)).referralUid;
+  const bonus = ref && (await t.get("lc_users/" + ref)) ? Math.floor(lab / 2) : 0;
+  if (bonus) await bump(t, ref, "balance", bonus);
+  await wallet(t, "labea", lab - bonus);
+  t.set("lc_market/state", { ["pool_" + asset]: (m["pool_" + asset] || 0) + fee - lab });
+  record(t, id, { type: "coupon_sale", asset, units, couponsCredited: units * 4, buyerUid: buyer, sellerUid: seller, parties: [buyer, seller], amount: price, fee });
   return fee;
 }
 
@@ -630,8 +617,6 @@ async function matchCouponOrders(t, env, orders, requestId) {
       if (sell.uid === buy.uid || sell.asset !== buy.asset || sell.pricePerUnit !== buy.pricePerUnit) continue;
       const buyer = await t.get("lc_users/" + buy.uid), sellerUser = await t.get("lc_users/" + sell.uid);
       if (!buyer || buyer.status !== "active" || !sellerUser || sellerUser.status !== "active") continue;
-      // Yon mache/app pa dwe vann koupon ant kliyan ki nan diferan app.
-      if ((buyer.app || "") !== (sellerUser.app || "")) continue;
       let units = Math.min(sell.remaining, buy.remaining);
       // Si balans achtè a chanje apre li poste, nou limite match la ak sa li ka peye kounye a.
       let lo = 0, hi = units;
@@ -727,36 +712,12 @@ Object.assign(routes, {
     return result.messages;
   },
   async "/coupon/offer"() { throw new Fail("Mache koupon an otomatik kounye a. Poste yon òf nan /coupon/order.", 410); },
-  async "/coupon/direct-offer"(t, me, b, id) {
-    fresh(me);
-    const asset = assetOf(b.asset), units = cents(b.units), pricePerUnit = (await t.get("lc_config/coupon_prices"))?.[asset] || 0;
-    must(units > 0 && units % 100 === 0, "Kantite a dwe yon nonb antye pozitif.");
-    must(pricePerUnit > 0, "Admin poko fikse pri koupon sa a.");
-    const phone = String(b.toPhone || "").replace(/\D/g, "").slice(-8);
-    must(phone.length === 8, "Mete nimewo telefòn achtè a.");
-    const target = await t.get("lc_phones/" + phone), buyerUid = target?.uid;
-    must(buyerUid && buyerUid !== me.uid, "Achtè a pa jwenn oswa li se ou menm.");
-    const seller = await user(t, me.uid), buyer = await user(t, buyerUid);
-    must(seller.status === "active" && buyer.status === "active", "De kont yo dwe aktif.");
-    must((seller.app || "") === (buyer.app || ""), "Vant dirèk la dwe fèt ant kliyan menm app la.", 403);
-    must((await market(t)).status === "active", "Mache koupon an pa ouvè kounye a.");
-    const price = Math.round(pricePerUnit * units / 100), fee = await feeOf(t, "couponMarket", price);
-    must((buyer.balance || 0) >= price + fee, "Balans achtè a pa sifi pou pri a ak frè a.");
-    await bump(t, me.uid, "c_" + asset, -units); // rezève koupon yo jiskaske achtè a reponn.
-    t.set("lc_sales/" + id, { sellerUid: me.uid, buyerUid, sellerName: seller.name, buyerName: buyer.name,
-      asset, units, price, status: "pending", app: seller.app || "", direct: true, createdAt: now() });
-    return [[buyerUid, `${seller.name} voye yon òf dirèk: ${units / 100} koupon ${asset} pou ${G(price)}. Ou ka konfime oswa refize.`],
-      [me.uid, `Òf koupon ou voye bay ${buyer.name} an atant konfimasyon.`]];
-  },
   async "/coupon/decision"(t, me, b, id) {
     const p = "lc_sales/" + safe(b.saleId), s = await doc(t, p);
     must(s.status === "pending", "Deja trete.");
     must(me.uid === s.buyerUid || (!b.accept && me.uid === s.sellerUid), "Ou pa otorize.", 403);
-    const sellerAccount = await user(t, s.sellerUid), buyerAccount = await user(t, s.buyerUid);
-    must((sellerAccount.app || "") === (buyerAccount.app || "") && (s.app || "") === (sellerAccount.app || ""), "Òf sa a pa nan menm app la.", 403);
     if (!b.accept) { await bump(t, s.sellerUid, "c_" + s.asset, s.units); t.set(p, { status: "refused" }); return [[s.sellerUid, "Vant koupon an anile."]]; }
-    const m = await market(t);
-    if (!s.direct) must(m.status === "active", "Konpetisyon an fèmen.");
+    const m = await market(t); must(m.status === "active", "Konpetisyon an fèmen.");
     await user(t, me.uid); await user(t, s.sellerUid);
     const fee = await couponSale(t, me.uid, s.sellerUid, s.asset, s.units, s.price, id, m, true);
     t.set(p, { status: "done", rankCounted: true });
@@ -859,7 +820,7 @@ Object.assign(routes, {
 });
 
 // ===== Klonaj: apps lòt Mikwokredi =====
-const APP_ALLOWED = ["/transfer", "/confirm", "/token", "/profile/photo", "/agent/deposit", "/agent/withdraw", "/boss/reserve", "/boss/nominate", "/agent/apply-boss", "/coupon/direct-offer", "/coupon/decision"];
+const APP_ALLOWED = ["/transfer", "/confirm", "/token", "/profile/photo", "/agent/deposit", "/agent/withdraw", "/boss/reserve", "/boss/nominate", "/agent/apply-boss"];
 const microId = app => app ? "micro_app_" + app : "micro";
 const monthsAfter = (anchor, n) => { const d = new Date(anchor), day = d.getUTCDate(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + n);
   d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate())); return d.getTime(); };
