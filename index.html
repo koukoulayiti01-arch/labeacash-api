@@ -98,6 +98,9 @@ $("reg").onsubmit=run(async e=>{
   b.idPhoto=await photo(b.idPhoto); b.selfie=await photo(b.selfie);
   try{await call("/register",b)}finally{window.turnstile?.reset()}
   f.reset(); say("Ou enskri ak siksè. Lè nou apwouve w, ou ap ka konekte.");
+  const back=new URLSearchParams(location.search).get("retour");
+  if(back){const u=new URL(back), OK=["koukoulcenter.netlify.app","labeacash.netlify.app"];
+    if(u.protocol==="https:"&&(OK.includes(u.hostname)||u.hostname.endsWith(".labeabiznis.workers.dev")))setTimeout(()=>location.href=u.href,3000)}
 });
 $("exit").onclick=()=>A.signOut(auth);
 $("notif").onclick=run(async()=>say(await aktiveNotifikasyon(app,auth,API)?"Notifikasyon aktive.":"Notifikasyon pa aktive."));
@@ -477,7 +480,7 @@ async function call(path, body = {}) {
 const get = async (c, id) => (await F.getDoc(F.doc(db, c, id))).data();
 const rows = async (c, ...w) => (await F.getDocs(F.query(F.collection(db, c), ...w))).docs.map(d => ({ id: d.id, ...d.data() }));
 async function loadTicker(){
-  try{const r=await fetch(API+"/public/messages",{cache:"no-store"}),j=await r.json();const items=(j.data||[]).map(x=>x.text).filter(Boolean);const box=document.getElementById("ticker"),track=document.getElementById("tickerTrack");track.replaceChildren();if(!items.length){box.hidden=true;return;}box.hidden=false;for(let n=0;n<2;n++)for(const message of items){const span=document.createElement("span");span.textContent="◆  "+message;track.append(span);}}
+  try{const r=await fetch(API+"/public/messages?app="+encodeURIComponent(new URLSearchParams(location.search).get("app")||""),{cache:"no-store"}),j=await r.json();const items=(j.data||[]).map(x=>x.text).filter(Boolean);const box=document.getElementById("ticker"),track=document.getElementById("tickerTrack");track.replaceChildren();if(!items.length){box.hidden=true;return;}box.hidden=false;for(let n=0;n<2;n++)for(const message of items){const span=document.createElement("span");span.textContent="◆  "+message;track.append(span);}}
   catch(e){console.warn("Ticker pa disponib",e);}
 }
 loadTicker();
@@ -990,6 +993,14 @@ function panel(){
       if(Date.now()>=a.paidUntil){el("h3","App la ekspire: voye kliyan yo",c);
         const dest=sel([["","LABEACash"],...d.all.filter(o=>o.slug!==a.slug).map(o=>[o.slug,o.name])]);
         btn("Deplase kliyan yo",async()=>{if(!confirm("Deplase tout kliyan yo? Ou pa ka retounen."))return;let n=0,r;do{r=await call("/app/move",{app:a.slug,to:dest.value});n+=r.data.moved}while(r.data.moved===18);alert(`${n} kont deplase.`)},c);}
+      el("h3","Sipò ak bandeau app la",c);
+      const note=input(c,"Mesaj bandeau (220 karaktè)"), sup=el("div","",c);
+      const loadSup=async()=>{const x=(await call("/app/support",{app:a.slug})).data;sup.replaceChildren();
+        for(const r of x.requests){const k=el("div","",sup);k.className="c";el("p",r.text,k);btn("Akize resepsyon",async()=>{await call("/app/request-done",{app:a.slug,reqId:r.id});await loadSup()},k)}
+        for(const m of x.messages){const k=el("div","",sup);k.className="c";el("p","Bandeau: "+m.text,k);btn("Efase mesaj",async()=>{await call("/app/ticker",{app:a.slug,messageId:m.id});await loadSup()},k)}
+        if(!x.requests.length&&!x.messages.length)el("p","Pa gen rekèt ni mesaj.",sup)};
+      btn("Ajoute mesaj bandeau",async()=>{await call("/app/ticker",{app:a.slug,text:note.value});note.value="";await loadSup()},c);
+      btn("Montre rekèt ak mesaj",loadSup,c);
       const q=input(c,"🔍 Chèche yon lòt Mikwokredi"), found=el("div","",c);
       q.oninput=()=>{found.replaceChildren();if(!q.value)return;for(const o of d.all.filter(o=>o.slug!==a.slug&&(o.name+o.slug).toLowerCase().includes(q.value.toLowerCase())).slice(0,5))
         btn(`Mande alyans ak ${o.name}`,async()=>{await call("/app/ally",{app:a.slug,other:o.slug,action:"request"});alert("Demann lan an atant.")},found)};
@@ -1014,7 +1025,7 @@ A.onAuthStateChanged(auth,async user=>{zone.replaceChildren();hide?.disconnect()
   const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data(); if(u?.status!=="active")return;
   if(!u.app)return panel();
   // Kliyan yon app klone: montre sèlman sa ki pèmèt
-  const clean=()=>{for(const d of document.querySelectorAll("details"))if(!/Voye|Envoy|Send|Enviar|Istorik|Historique|History|Historial|Operasyon pou|Ajan boss/.test(d.querySelector("summary")?.textContent||""))d.hidden=true;
+  const clean=()=>{for(const d of document.querySelectorAll("details"))if(!/Voye|Envoy|Send|Enviar|Istorik|Historique|History|Historial|Operasyon pou|Ajan boss|Kat debi|Signale|Rekèt/.test(d.querySelector("summary")?.textContent||""))d.hidden=true;
     for(const b of document.querySelectorAll(".tiles button"))if(!/Voye|Istorik|Envoy|Historique/.test(b.textContent))b.hidden=true};
   hide=new MutationObserver(clean);hide.observe(document.body,{childList:true,subtree:true});clean();
 });
@@ -1030,5 +1041,98 @@ async function brand(slug){ if(!slug)return;
   if(d.logo){const s=document.createElement("style");s.textContent=`body>h2::before{background-image:url("${d.logo}")!important}`;document.body.append(s)}}
 brand(new URLSearchParams(location.search).get("app")).catch(()=>{});
 A.onAuthStateChanged(auth,async user=>{if(!user)return;const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data();if(u?.app)brand(u.app).catch(()=>{})});
+</script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script type="module">
+import {getApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import * as A from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import * as F from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const API="https://labeacash-api.labeabiznis.workers.dev", ROOTS=["jjeffersonfaulg@gmail.com","jefflande01@gmail.com"];
+const auth=A.getAuth(getApp()), db=F.getFirestore(getApp());
+const zone=document.createElement("div"); document.body.append(zone);
+const el=(tag,text="",parent=zone)=>{const x=document.createElement(tag);x.textContent=text;parent.append(x);return x};
+const input=(p,ph,type="text")=>{const i=el("input","",p);i.placeholder=ph;i.type=type;return i};
+const btn=(label,fn,p)=>{const b=el("button",label,p);b.type="button";b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){alert(e.message)}b.disabled=false};return b};
+const section=title=>{const d=el("details");d.className="c";el("summary",title,d);return d};
+async function call(path,body={}){
+  const r=await fetch(API+path,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+await auth.currentUser.getIdToken()},body:JSON.stringify({...body,requestId:crypto.randomUUID()})});
+  const j=await r.json(); if(!j.ok)throw Error(j.message); return j;
+}
+// ---- Kamera QR sou tout chan telefòn ----
+async function scan(target){
+  const d=el("dialog","",document.body), v=el("video","",d); v.playsInline=true; v.muted=true; v.style.width="100%";
+  let stream, live=true; const stop=()=>{live=false;stream?.getTracks().forEach(t=>t.stop());d.remove()};
+  btn("Fèmen",async()=>stop(),d); d.oncancel=stop; d.showModal();
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}})}catch(e){stop();return alert("Kamera pa disponib: "+e.message)}
+  if(!live){stream.getTracks().forEach(t=>t.stop());return} v.srcObject=stream; await v.play();
+  const c=document.createElement("canvas"), x=c.getContext("2d",{willReadFrequently:true});
+  (function loop(){if(!live)return; if(v.videoWidth){c.width=v.videoWidth;c.height=v.videoHeight;x.drawImage(v,0,0);
+    const q=window.jsQR(x.getImageData(0,0,c.width,c.height).data,c.width,c.height), m=q?.data.match(/^(?:LC:|.*[?&]biznis=)(\d{8})$/);
+    if(m){target.value=m[1];target.dispatchEvent(new Event("input",{bubbles:true}));return stop()}}
+    requestAnimationFrame(loop)})();
+}
+const addScan=()=>{for(const i of document.querySelectorAll('input[type="tel"]:not([data-qr])')){if(i.closest("form"))continue;i.dataset.qr=1;
+  const b=document.createElement("button");b.type="button";b.textContent="📷 Skane QR";b.onclick=()=>scan(i);i.after(b)}};
+new MutationObserver(addScan).observe(document.body,{childList:true,subtree:true});addScan();
+// ---- Kat debi ----
+function drawCard(u,brand){
+  const c=document.createElement("canvas");c.width=1012;c.height=638;const x=c.getContext("2d");
+  const g=x.createLinearGradient(0,0,1012,638);g.addColorStop(0,"#064e3b");g.addColorStop(1,"#0f172a");
+  x.fillStyle=g;x.beginPath();x.roundRect(0,0,1012,638,48);x.fill();
+  const t=(s,a,b,font,color="#fff")=>{x.font=font+" system-ui,sans-serif";x.fillStyle=color;x.fillText(s,a,b)};
+  t(brand,56,100,"800 52px");t("KAT DEBI",56,142,"500 26px","#a7f3d0");
+  const gold=x.createLinearGradient(56,200,180,290);gold.addColorStop(0,"#fbbf24");gold.addColorStop(1,"#d97706");
+  x.fillStyle=gold;x.beginPath();x.roundRect(56,200,124,90,16);x.fill();
+  t(u.phone.replace(/(\d{4})(\d{4})/,"$1  $2"),56,420,"600 60px");t(u.name.toUpperCase().slice(0,24),56,540,"600 38px");
+  const q=document.createElement("div");new window.QRCode(q,{text:"LC:"+u.phone,width:260,height:260,correctLevel:window.QRCode.CorrectLevel.M});
+  x.fillStyle="#fff";x.beginPath();x.roundRect(690,310,280,280,20);x.fill();x.drawImage(q.querySelector("canvas"),700,320,260,260);
+  return c;
+}
+function cardSection(u){
+  const s=section("Kat debi mwen"), box=el("div","",s);let c;
+  s.ontoggle=()=>{if(!s.open||c)return;c=drawCard(u,document.querySelector("body>h2").textContent);c.style.cssText="width:100%;height:auto";box.append(c)};
+  btn("Telechaje kat la",async()=>{if(!c){c=drawCard(u,document.querySelector("body>h2").textContent)}const a=document.createElement("a");a.href=c.toDataURL("image/png");a.download="kat-"+u.phone+".png";a.click()},s);
+}
+// ---- Vann koupon dirèkteman ----
+function directSale(){
+  const s=section("Vann koupon dirèk bay yon moun"), to=input(s,"Telefòn achtè a","tel"), asset=el("select","",s);
+  for(const a of ["or","diamant","univers","multivers"])el("option",a,asset);
+  const n=input(s,"Kantite (nonb antye)","number"), list=el("div","",s);
+  const load=async()=>{const d=(await call("/coupon/market")).data;list.replaceChildren();
+    for(const [rows,mine] of [[d.incoming||[],false],[d.outgoing||[],true]])for(const x of rows){const k=el("div","",list);k.className="c";
+      el("p",`${mine?"Ou vann bay "+x.buyer:x.seller+" vle vann ou"}: ${x.units} ${x.asset} · ${x.price} G`,k);
+      if(!mine)btn("Konfime acha a",async()=>{if(!confirm(`Peye ${x.price} G + frè?`))return;await call("/coupon/decision",{saleId:x.id,accept:true});await load()},k);
+      btn(mine?"Anile":"Refize",async()=>{await call("/coupon/decision",{saleId:x.id,accept:false});await load()},k)}};
+  btn("Voye demann vant",async()=>{if(!Number.isInteger(Number(n.value))||Number(n.value)<1)throw Error("Mete yon nonb antye.");
+    await call("/coupon/offer",{asset:asset.value,units:n.value,buyerPhone:to.value});alert("Demann lan ale.");await load()},s);
+  btn("Gade demann yo",load,s);
+}
+function reportSection(){
+  const s=section("Signale yon pwoblèm"), t=input(s,"Kisa Mikwokredi a fè ki pa bon?");
+  btn("Signale bay LABEACash",async()=>{await call("/report",{text:t.value});t.value="";alert("Siyalman an ale.")},s);
+}
+function admin(){
+  const e=section("Modifye kliyan — ROOT"), find=input(e,"Telefòn kliyan an kounye a","tel"), name=input(e,"Nouvo non"), phone=input(e,"Nouvo nimewo"), email=input(e,"Nouvo imèl","email"), pw=input(e,"Nouvo modpas","password");
+  btn("Anrejistre chanjman yo",async()=>{const q=await F.getDocs(F.query(F.collection(db,"lc_users"),F.where("phone","==",find.value.replace(/\D/g,"").slice(-8))));
+    if(q.empty)throw Error("Kliyan pa jwenn.");if(!confirm(`Modifye kont ${q.docs[0].data().name}?`))return;
+    await call("/admin/edit-user",{uid:q.docs[0].id,name:name.value,newPhone:phone.value,email:email.value,password:pw.value});pw.value="";alert("Fèt.")},e);
+  const s=section("Baz done ak siyalman — ROOT"), col=el("select","",s);
+  for(const [v,l] of [["lc_reports","Siyalman"],["lc_tx","Tranzaksyon"],["lc_cash","Demann depo/retrè"],["lc_proofs","Screenshot yo"],["lc_ids","Pyès idantite ak selfi"],["lc_requests","Rekèt"],["lc_archive","Demann achiv"],["lc_log","Jounal Admin"]])el("option",l,col).value=v;
+  const find2=input(s,"🔍 Chèche"), list=el("div","",s);let last=null;
+  const load=async more=>{if(!more){list.replaceChildren();last=null}
+    const q=await F.getDocs(F.query(F.collection(db,col.value),F.orderBy(F.documentId()),...(last?[F.startAfter(last)]:[]),F.limit(10)));last=q.docs.at(-1)?.id||last;
+    for(const d of q.docs){const k=el("div","",list);k.className="c";
+      for(const [key,v] of Object.entries(d.data())){if(String(v).startsWith("data:image/"))el("img","",k).src=v;else el("p",`${key}: ${v}`,k)}
+      btn("PDF / enprime",async()=>{k.id="print";print();k.id=""},k);
+      btn("Efase",async()=>{const reason=prompt("Rezon an?");if(!reason||!confirm("Efase nèt?"))return;await call("/admin/data-delete",{col:col.value,docId:d.id,reason});k.remove()},k)}
+    if(!q.size)el("p","Pa gen lòt done.",list)};
+  find2.oninput=()=>{const v=find2.value.toLowerCase();for(const k of list.children)k.hidden=!k.textContent.toLowerCase().includes(v)};
+  btn("Montre",()=>load(false),s);btn("10 anplis",()=>load(true),s);
+}
+A.onAuthStateChanged(auth,async user=>{zone.replaceChildren();if(!user)return;
+  if(ROOTS.includes(user.email)){if(user.emailVerified)admin();return}
+  const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data();if(u?.status!=="active")return;
+  cardSection(u);if(!u.app)directSale();reportSection();
+});
 </script>
 </body></html>
