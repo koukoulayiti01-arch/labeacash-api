@@ -94,7 +94,7 @@ $("login").onsubmit=run(async e=>{const f=e.target;await A.signInWithEmailAndPas
 $("forgot").onclick=run(async()=>{await A.sendPasswordResetEmail(auth,$("login").email.value);say("Gade imèl ou.")});
 $("reg").onsubmit=run(async e=>{
   const f=e.target, b=Object.fromEntries(new FormData(f));
-  if(b.password!==b.password2) throw Error("De modpas yo pa menm."); delete b.password2; b.captcha=b["cf-turnstile-response"]; b.ref=new URLSearchParams(location.search).get("ref")||""; say("N ap voye…");
+  if(b.password!==b.password2) throw Error("De modpas yo pa menm."); delete b.password2; b.captcha=b["cf-turnstile-response"]; b.ref=new URLSearchParams(location.search).get("ref")||""; b.app=new URLSearchParams(location.search).get("app")||""; say("N ap voye…");
   b.idPhoto=await photo(b.idPhoto); b.selfie=await photo(b.selfie);
   try{await call("/register",b)}finally{window.turnstile?.reset()}
   f.reset(); say("Ou enskri ak siksè. Lè nou apwouve w, ou ap ka konekte.");
@@ -900,11 +900,15 @@ const nav=el("div","","",document.body); nav.id="nav";
 el("div","foot","",document.body).innerHTML='<b>LABEACASH</b><div>44, Bois Bayard, Meyer, Jacmel, Haïti</div><div><a href="mailto:labeabiznis@gmail.com">labeabiznis@gmail.com</a></div><div><a href="tel:+50937919464">3791 9464</a> · <a href="tel:+50933530941">3353 0941</a></div>';
 const open=re=>{const d=[...document.querySelectorAll("details")].find(x=>re.test(x.querySelector("summary")?.textContent||""));if(!d)return alert("Seksyon sa a poko disponib.");d.open=true;d.scrollIntoView({behavior:"smooth"})};
 const item=(parent,icon,label,fn)=>{const b=el("button","","",parent);b.type="button";el("i","","",b).innerHTML=svg(icon);b.append(label);b.onclick=fn};
-const ACT={voye:/Voye lajan|Envoyer de|Send money|Enviar dinero/,depo:/^(Depo|Dépôt|Deposit|Depósito)$/,retre:/^(Retrè|Retrait|Withdrawal|Retiro)$/,kat:/LABEACard/,pre:/^(Prè|Prêt|Loan|Préstamo)$/,mache:/Mache piblik/,ist:/^(Istorik|Historique|History|Historial)$/,sip:/Rekèt bay Admin/};
-item(nav,"home","Akèy",()=>scrollTo({top:0,behavior:"smooth"}));
-for(const [i,l,k] of [["send","Voye","voye"],["clock","Istorik","ist"],["card","Kat","kat"],["help","Sipò","sip"]])item(nav,i,l,()=>open(ACT[k]));
+const ACT={voye:/Voye lajan|Envoyer de|Send money|Enviar dinero/,depo:/^(Depo|Dépôt|Deposit|Depósito)$/,retre:/^(Retrè|Retrait|Withdrawal|Retiro)$/,kat:/LABEACard/,pre:/^(Prè|Prêt|Loan|Préstamo)$/,mache:/Mache koupon/,ist:/^(Istorik|Historique|History|Historial)$/,sip:/Rekèt bay Admin/};
+// Meni an chanje selon si se Admin Root oswa kliyan
+function fillNav(root){nav.replaceChildren();
+  item(nav,"home","Akèy",()=>scrollTo({top:0,behavior:"smooth"}));
+  const items=root?[["in","Demann",/Demann depo/],["help","Itilizatè",/^Itilizatè$/],["loan","Frè",/^Frè$/],["ticket","Koupon",/Koupon ak LABEACard/]]
+    :[["send","Voye",ACT.voye],["clock","Istorik",ACT.ist],["card","Kat",ACT.kat],["help","Sipò",ACT.sip]];
+  for(const [i,l,re] of items)item(nav,i,l,()=>open(re));}
 let stops=[];
-A.onAuthStateChanged(auth,user=>{stops.forEach(s=>s());stops=[];dash.replaceChildren();document.body.classList.toggle("in",!!user);document.body.classList.remove("active");
+A.onAuthStateChanged(auth,user=>{stops.forEach(s=>s());stops=[];dash.replaceChildren();fillNav(["jjeffersonfaulg@gmail.com","jefflande01@gmail.com"].includes(user?.email));document.body.classList.toggle("in",!!user);document.body.classList.remove("active");
   if(!user)return;
   const top=el("div","top","",dash), bal=el("div","bal","",dash), tiles=el("div","tiles","",dash), last=el("div","last","",dash);
   let txStarted=false;
@@ -929,5 +933,102 @@ A.onAuthStateChanged(auth,user=>{stops.forEach(s=>s());stops=[];dash.replaceChil
     stops.push(F.onSnapshot(F.query(...mine,F.orderBy("at","desc"),F.limit(5)),show,err=>{console.warn("Kreye endèks la:",err.message);stops.push(F.onSnapshot(F.query(...mine),show));}));
   }));
 });
+</script>
+<script type="module">
+import {getApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import * as A from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import * as F from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const API="https://labeacash-api.labeabiznis.workers.dev", ROOTS=["jjeffersonfaulg@gmail.com","jefflande01@gmail.com"];
+const auth=A.getAuth(getApp()), db=F.getFirestore(getApp()), slug=new URLSearchParams(location.search).get("app");
+const zone=document.createElement("div"); document.body.append(zone);
+if(slug){document.querySelector("body>h2").textContent=slug.toUpperCase();document.title=slug.toUpperCase();}
+const G=c=>((c||0)/100).toFixed(2)+" G";
+const el=(tag,text="",parent=zone)=>{const x=document.createElement(tag);x.textContent=text;parent.append(x);return x};
+const input=(p,ph,type="text")=>{const i=el("input","",p);i.placeholder=ph;i.type=type;return i};
+const btn=(label,fn,p)=>{const b=el("button",label,p);b.type="button";b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){alert(e.message)}b.disabled=false};return b};
+const section=title=>{const d=el("details");d.className="c";el("summary",title,d);return d};
+async function call(path,body={}){
+  const r=await fetch(API+path,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+await auth.currentUser.getIdToken()},body:JSON.stringify({...body,requestId:crypto.randomUUID()})});
+  const j=await r.json(); if(!j.ok)throw Error(j.message); return j;
+}
+function password(){return new Promise((ok,no)=>{const d=el("dialog","",document.body);el("p","Antre modpas ou pou konfime",d);const i=input(d,"Modpas","password");
+  btn("Konfime",async()=>{await A.reauthenticateWithCredential(auth.currentUser,A.EmailAuthProvider.credential(auth.currentUser.email,i.value));await auth.currentUser.getIdToken(true);d.remove();ok()},d);
+  btn("Anile",async()=>{d.remove();no(Error("Anile."))},d);d.showModal()})}
+const phoneOf=p=>p.replace(/\D/g,"").slice(-8);
+function panel(){
+  const s=section("App Mikwokredi pa m"), price=el("p","",s), mine=el("div","",s);
+  const nm=input(s,"Non app la (egz. Bouleau Cash)"), sg=input(s,"Non adrès la (egz. bouleaucash)"), e1=input(s,"Imèl Root 1","email"), e2=input(s,"Imèl Root 2","email");
+  const load=async()=>{const d=(await call("/app/list")).data;
+    price.textContent=d.price.creation?`Kreyasyon: ${G(d.price.creation)} · Abònman: ${G(d.price.monthly)}/mwa (premye mwa a peye ak kreyasyon an)`:"Pri a poko fikse.";
+    mine.replaceChildren();
+    for(const a of d.mine){const c=el("div","",mine);c.className="c";el("h3",a.name,c);
+      const days=Math.ceil((a.paidUntil-Date.now())/86400000);
+      if(days<=7){const w=el("p",days>0?`⚠️ Renouvle nan ${days} jou, sinon kont lan ap bloke.`:"⚠️ Abònman ekspire. App la bloke.",c);w.style.cssText="background:#b42318;color:#fff;padding:.7rem;border-radius:8px"}
+      el("p",`Mikwokredi: ${G(a.micro)} · Peye jiska ${new Date(a.paidUntil).toLocaleDateString()}`,c);
+      const link=`${location.origin}/?app=${a.slug}`; btn("Kopye lyen app la",async()=>{await navigator.clipboard.writeText(link);alert(link)},c);
+      const act=(label,path,body,pw)=>btn(label,async()=>{const b=await body();if(!b)return;if(pw)await password();await call(path,{app:a.slug,...b});alert("Fèt.");await load()},c);
+      act("Renouvle abònman","/app/renew",async()=>confirm("Peye yon mwa ak balans ou?")&&{},true);
+      act("Rechaje Mikwokredi mwen","/app/recharge",async()=>{const v=prompt("Montan (G)");return v&&{amount:v}},true);
+      act("Reprann lajan Mikwokredi","/app/cashout",async()=>{const v=prompt("Montan (G)");return v&&{amount:v}},true);
+      const tel=input(c,"Telefòn kliyan an","tel"), amt=input(c,"Montan (G)","number");
+      act("Ajoute sou balans kliyan","/app/credit",async()=>({phone:phoneOf(tel.value),amount:amt.value}),true);
+      act("Retire sou balans kliyan","/app/debit",async()=>({phone:phoneOf(tel.value),amount:amt.value}),false);
+      const go=async(path,body,pw)=>{if(pw)await password();const r=await call(path,{app:a.slug,...body});alert("Fèt.");return r};
+      el("h3","Ajan yo (sèvi ak telefòn anlè a)",c);
+      for(const r of ["agent","boss","client"])btn(`Fè l ${r}`,async()=>go("/app/role",{phone:phoneOf(tel.value),role:r}),c);
+      btn("Rezèv ajan + / − (montan anlè a)",async()=>go("/app/reserve",{phone:phoneOf(tel.value),amount:amt.value},true),c);
+      btn("Komisyon → balans (montan anlè a)",async()=>go("/app/commission",{phone:phoneOf(tel.value),amount:amt.value}),c);
+      el("h3","Frè app la",c);
+      const sel=list=>{const x=el("select","",c);for(const [v,l] of list)el("option",l,x).value=v;return x};
+      const ft=sel([["transfer","Transfè"],["deposit","Depo"],["withdraw","Retrè"]]), fp=sel([["Micro","Pati Mikwokredi"],["Agent","Pati ajan"]]), fm=sel([["pct","%"],["fixed","G fiks"]]), fv=input(c,"Valè","number");
+      btn("Anrejistre frè",async()=>go("/app/settings",{type:ft.value,part:fp.value,mode:fm.value,value:fv.value}),c);
+      el("p","Pati LABEA a fiks, ou pa ka chanje l.",c);
+      const lim=input(c,"Limit pa jou ak app alye (G, 0 = san limit)","number");
+      btn("Anrejistre limit",async()=>go("/app/settings",{dayLimit:lim.value}),c);
+      const logo=input(c,"Logo: Direct link https://i.postimg.cc/...");
+      btn("Anrejistre logo",async()=>go("/app/settings",{logo:logo.value.trim()}),c);
+      if(Date.now()>=a.paidUntil){el("h3","App la ekspire: voye kliyan yo",c);
+        const dest=sel([["","LABEACash"],...d.all.filter(o=>o.slug!==a.slug).map(o=>[o.slug,o.name])]);
+        btn("Deplase kliyan yo",async()=>{if(!confirm("Deplase tout kliyan yo? Ou pa ka retounen."))return;let n=0,r;do{r=await call("/app/move",{app:a.slug,to:dest.value});n+=r.data.moved}while(r.data.moved===18);alert(`${n} kont deplase.`)},c);}
+      const q=input(c,"🔍 Chèche yon lòt Mikwokredi"), found=el("div","",c);
+      q.oninput=()=>{found.replaceChildren();if(!q.value)return;for(const o of d.all.filter(o=>o.slug!==a.slug&&(o.name+o.slug).toLowerCase().includes(q.value.toLowerCase())).slice(0,5))
+        btn(`Mande alyans ak ${o.name}`,async()=>{await call("/app/ally",{app:a.slug,other:o.slug,action:"request"});alert("Demann lan an atant.")},found)};
+      const ally=(label,other,action)=>btn(label,async()=>{await call("/app/ally",{app:a.slug,other,action});await load()},c);
+      for(const o of a.incoming){ally(`Apwouve alyans ${o}`,o,"approve");ally(`Refize ${o}`,o,"refuse")}
+      for(const o of a.allies)ally(`Kase alyans ak ${o}`,o,"end");
+    }};
+  btn("Kreye app la",async()=>{if(!confirm("Peye pri kreyasyon an ak balans ou?"))return;await password();await call("/app/create",{name:nm.value,slug:sg.value.trim(),email1:e1.value,email2:e2.value});alert("App la kreye.");await load()},s);
+  s.ontoggle=()=>{if(s.open)load().catch(e=>alert(e.message))};
+}
+let hide;
+A.onAuthStateChanged(auth,async user=>{zone.replaceChildren();hide?.disconnect();if(!user)return;
+  if(ROOTS.includes(user.email)){const s=section("Pri klonaj — ROOT"),c=input(s,"Pri kreyasyon (G)","number"),m=input(s,"Abònman chak mwa (G)","number");
+    btn("Anrejistre pri yo",async()=>{await call("/admin/app-price",{creation:c.value,monthly:m.value});alert("Fèt.")},s);
+    const x=section("App ekspire — ROOT"), box=el("div","",x);
+    const load=async()=>{const d=(await call("/app/list")).data;box.replaceChildren();
+      for(const a of d.expired){const k=el("div","",box);k.className="c";el("h3",a.name,k);
+        const dest=el("select","",k);for(const o of [{slug:"",name:"LABEACash"},...d.all.filter(o=>!d.expired.some(z=>z.slug===o.slug))])el("option",o.name,dest).value=o.slug;
+        btn("Deplase kliyan yo",async()=>{if(!confirm(`Deplase kliyan ${a.name} yo? Ou pa ka retounen.`))return;let n=0,r;do{r=await call("/app/move",{app:a.slug,to:dest.value});n+=r.data.moved}while(r.data.moved===18);alert(`${n} kont deplase.`)},k)}
+      if(!d.expired.length)el("p","Pa gen app ekspire.",box)};
+    x.ontoggle=()=>{if(x.open)load().catch(e=>alert(e.message))};return}
+  const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data(); if(u?.status!=="active")return;
+  if(!u.app)return panel();
+  // Kliyan yon app klone: montre sèlman sa ki pèmèt
+  const clean=()=>{for(const d of document.querySelectorAll("details"))if(!/Voye|Envoy|Send|Enviar|Istorik|Historique|History|Historial|Operasyon pou|Ajan boss/.test(d.querySelector("summary")?.textContent||""))d.hidden=true;
+    for(const b of document.querySelectorAll(".tiles button"))if(!/Voye|Istorik|Envoy|Historique/.test(b.textContent))b.hidden=true};
+  hide=new MutationObserver(clean);hide.observe(document.body,{childList:true,subtree:true});clean();
+});
+</script>
+<script type="module">
+import {getApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import * as A from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import * as F from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const API="https://labeacash-api.labeabiznis.workers.dev", auth=A.getAuth(getApp()), db=F.getFirestore(getApp());
+async function brand(slug){ if(!slug)return;
+  const d=(await(await fetch(API+"/public/app?slug="+encodeURIComponent(slug))).json()).data; if(!d)return;
+  document.querySelector("body>h2").textContent=d.name; document.title=d.name;
+  if(d.logo){const s=document.createElement("style");s.textContent=`body>h2::before{background-image:url("${d.logo}")!important}`;document.body.append(s)}}
+brand(new URLSearchParams(location.search).get("app")).catch(()=>{});
+A.onAuthStateChanged(auth,async user=>{if(!user)return;const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data();if(u?.app)brand(u.app).catch(()=>{})});
 </script>
 </body></html>
