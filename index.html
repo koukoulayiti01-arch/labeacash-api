@@ -6,9 +6,8 @@ body:before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;bac
 h2{letter-spacing:.12em;color:var(--accent);text-shadow:0 0 22px #42d9c566}input,button,select{width:100%;box-sizing:border-box;padding:.82rem;margin:.35rem 0;font-size:1rem;border-radius:13px;border:1px solid var(--line);background:rgba(7,18,34,.78);color:var(--txt)}button{background:linear-gradient(110deg,#116b78,#254d83);font-weight:700;cursor:pointer;box-shadow:0 8px 24px #0003}button:active{transform:scale(.99)}img{max-width:100%;border-radius:12px}[hidden]{display:none}.c,details,.panel{border:1px solid var(--line);padding:.8rem;margin:.7rem 0;border-radius:18px;background:var(--glass);backdrop-filter:blur(16px);box-shadow:0 12px 30px #0003}summary{font-weight:700;color:var(--accent);cursor:pointer;padding:.3rem}label{display:block;margin:.5rem 0;color:#c5d8e9}#msg{color:#ffd98c;overflow-wrap:anywhere}.falling{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:-1}.falling span{position:absolute;top:-10%;font-size:22px;opacity:.16;animation:fall 17s linear infinite}.falling span:nth-child(1){left:8%;animation-delay:-2s}.falling span:nth-child(2){left:28%;animation-delay:-9s}.falling span:nth-child(3){left:51%;animation-delay:-5s}.falling span:nth-child(4){left:73%;animation-delay:-13s}.falling span:nth-child(5){left:91%;animation-delay:-7s}@keyframes fall{to{transform:translateY(115vh) rotate(360deg)}}
 #ticker{overflow:hidden;white-space:nowrap;border:1px solid rgba(112,225,207,.35);border-radius:12px;background:rgba(10,30,48,.8);padding:.55rem;margin:.5rem 0 1rem;color:#9ef5e3}#tickerTrack{display:inline-flex;gap:3rem;min-width:max-content;animation:marquee 28s linear infinite}#tickerTrack span{display:inline-block;padding-right:2rem;font-weight:650}#ticker:hover #tickerTrack{animation-play-state:paused}@keyframes marquee{from{transform:translateX(100vw)}to{transform:translateX(-100%)}}
 @media print{body{background:white;color:black}body:has(#print)>:not(:has(#print)):not(#print){display:none}}
-.lab-card{position:relative;overflow:hidden;min-height:245px;padding:22px;border-radius:25px;color:#f7fffd;background:linear-gradient(125deg,#075342 0%,#092d35 48%,#101a2c 100%);border:2px solid #1d7668;box-shadow:0 18px 45px #0005;font-family:system-ui;display:flex;flex-direction:column;justify-content:space-between}.lab-card:before{content:"";position:absolute;width:220px;height:220px;border:1px solid #ffffff18;border-radius:50%;right:-75px;top:-85px}.lab-card .brand{font-size:clamp(1.45rem,5vw,2.15rem);font-weight:850;letter-spacing:-1px}.lab-card .sub{color:#b9d2ce}.lab-card .rate{position:absolute;right:18px;top:20px;border:2px solid #0fc18d;color:#39d7aa;border-radius:30px;padding:7px 12px;font-weight:800}.lab-card .card-id{font-family:ui-monospace,monospace;letter-spacing:2px;color:#c8d9d7;font-size:.88rem;margin-top:7px}.lab-card .chip{width:48px;height:34px;border-radius:8px;background:linear-gradient(135deg,#ffd15b,#d88a09);box-shadow:inset 0 1px 2px #fff8}.lab-card .holder{font-size:1.15rem;font-weight:800;text-transform:uppercase;overflow-wrap:anywhere}.lab-card .card-bottom{display:flex;align-items:end;justify-content:space-between;gap:10px}.lab-card .balance{font-size:1.45rem;font-weight:850;color:#31d6a5}.lab-card .qr-frame{background:white;border:5px solid #08bd8d;border-radius:17px;padding:5px;min-width:112px;min-height:112px;display:grid;place-items:center}.lab-card .qr-frame img,.lab-card .qr-frame canvas{max-width:108px!important;height:auto!important}.scan-overlay{position:fixed;inset:0;background:#020812ed;z-index:99999;display:grid;place-items:center;padding:1rem}.scan-box{width:min(100%,28rem);background:#12233a;border:1px solid #36cda5;border-radius:20px;padding:1rem}.scan-box video{width:100%;border-radius:12px}
 </style>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script><script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script></head><body>
 <div class="falling" aria-hidden="true"><span>💰</span><span>💳</span><span>📤</span><span>💰</span><span>💳</span></div><h2>LABEACASH</h2><div id="ticker" hidden><div id="tickerTrack"></div></div><p id="msg"></p>
 <div id="out">
@@ -538,25 +537,8 @@ async function client(uid) {
   btn("Kreye lyen", async () => { await call("/link/create", { name: n.value, amount: p.value }); await links(); }, k);
 
   const c = section("Kat LABEACard"), info = el("p", "", c);
-  const visualCard = el("div", "", c); visualCard.className = "lab-card"; visualCard.id = "labea-card-" + uid;
-  const cardTop = el("div", "", visualCard); const brand = el("div", "brand", "LABEACash", cardTop); el("div", "sub", "Bank Timoun Yo · LABEACARD", cardTop); el("div", "rate", "0% ENTERÈ", visualCard);
-  const chip = el("div", "chip", "", visualCard); chip.setAttribute("aria-label", "Chip kat la");
-  const holder = el("div", "holder", "", visualCard); const cardId = el("div", "card-id", "ID: LAB-0000-0000", visualCard); const cardBottom = el("div", "card-bottom", "", visualCard);
-  const balanceBox = el("div", "", cardBottom); el("div", "sub", "BALANS KREDI", balanceBox); const cardBalance = el("div", "balance", "0.00 HTG", balanceBox);
-  const qrFrame = el("div", "qr-frame", "", cardBottom); const cardQr = el("div", "", qrFrame);
-  let cardUser = {};
-  F.onSnapshot(F.doc(db, "lc_users", uid), d => { const u = d.data() || {}; cardUser = u;
-    info.textContent = `Lajan prè sou kat: ${G(u.card)} · Kredi 30 jou: ${G((u.cardLimit || 0) - (u.cardDebt || 0))}${u.cardBlocked ? " · KAT BLOKE" : ""}`;
-    holder.textContent = (u.name || "KLIYAN LABEACASH").toUpperCase();
-    const digits = String(u.phone || "00000000").replace(/\D/g, "").slice(-8).padStart(8, "0"); cardId.textContent = `ID: LAB-${digits.slice(0,4)}-${digits.slice(4)}`;
-    cardBalance.textContent = `${G(u.balance || 0)} HTG`;
-    cardQr.replaceChildren(); if (u.phone && window.QRCode) new window.QRCode(cardQr, { text: `LABEACASH:${u.phone}`, width: 104, height: 104, correctLevel: window.QRCode.CorrectLevel.M });
-  });
-  btn("Telechaje kat mwen an", async () => {
-    if (!window.html2canvas) throw Error("Modil telechajman kat la poko chaje.");
-    const canvas = await window.html2canvas(visualCard, { scale: 3, backgroundColor: null, useCORS: true });
-    const a = document.createElement("a"); a.download = `LABEACARD-${(cardUser.phone || uid).toString().replace(/[^\w-]/g, "")}.png`; a.href = canvas.toDataURL("image/png"); a.click();
-  }, c);
+  F.onSnapshot(F.doc(db, "lc_users", uid), d => { const u = d.data() || {};
+    info.textContent = `Lajan prè sou kat: ${G(u.card)} · Kredi 30 jou: ${G((u.cardLimit || 0) - (u.cardDebt || 0))}${u.cardBlocked ? " · KAT BLOKE" : ""}`; });
   const m = input(c, "Telefòn biznis la", "tel"), ma = input(c, "Montan (G)", "number");
   btn("Achte ak kat", async () => { if (!confirm(`Peye ${ma.value} G bay ${m.value}?`)) return; await confirmPassword(); await call("/card/pay", { phone: m.value, amount: ma.value }); alert("Acha fèt."); }, c);
 
@@ -574,20 +556,7 @@ async function client(uid) {
   prizeBanner.style.cssText = "margin:.7rem 0;border:1px solid #d5aa50;background:linear-gradient(135deg,#18243a,#332716);";
   document.getElementById("info")?.after(prizeBanner);
 
-  const market = section("Mache koupon — Achte / Vann");
-  const direct = card(market); el("h3", "Vann koupon dirèkteman bay yon moun", direct);
-  el("p", "Mete nimewo achtè a. Li ap resevwa òf la epi li dwe konfime anvan lajan ak koupon yo deplase.", direct);
-  const directPhone = input(direct, "Telefòn achtè a (8 chif)", "tel");
-  const directAsset = el("select", "", direct); for (const a of ["or", "diamant", "univers", "multivers"]) el("option", a.toUpperCase(), directAsset).value = a;
-  const directUnits = input(direct, "Kantite koupon antye", "number"); directUnits.min = "1"; directUnits.step = "1";
-  btn("Voye òf vant dirèk", async () => {
-    if (!/^\d{8}$/.test(directPhone.value.replace(/\D/g, "").slice(-8))) throw Error("Mete yon nimewo telefòn 8 chif.");
-    if (!directUnits.value || Number(directUnits.value) <= 0 || !Number.isInteger(Number(directUnits.value))) throw Error("Mete yon kantite koupon antye.");
-    if (!confirm(`Voye òf ${directUnits.value} koupon ${directAsset.value} bay ${directPhone.value}?`)) return;
-    await confirmPassword();
-    await call("/coupon/direct-offer", { toPhone: directPhone.value, asset: directAsset.value, units: directUnits.value });
-    alert("Òf dirèk la voye. Koupon yo rezève pandan achtè a ap reponn."); directUnits.value = ""; await refreshCouponMarket();
-  }, direct);
+  const market = section("Mache koupon otomatik — Achte / Vann");
   const marketSide = el("select", "", market);
   el("option", "Mwen vle ACHTE", marketSide).value = "buy";
   el("option", "Mwen vle VANN", marketSide).value = "sell";
@@ -616,10 +585,10 @@ async function client(uid) {
     if(!(d.orders||[]).length)el("p","Ou pa gen òf ki an atant.",ordersBox);
     // Kenbe ansyen demann dirèk yo vizib sèlman pou pèmèt fini tranzaksyon ki te deja an atant anvan mizajou a.
     pendingBox.replaceChildren();
-    for(const x of d.incoming||[]){const c=card(pendingBox);el("p",`Òf dirèk resevwa nan men ${x.seller}: ${x.units} koupon ${x.asset} · ${G(Math.round(x.price*100))}.`,c);
-      btn("Konfime acha a",async()=>{await confirmPassword();await call("/coupon/decision",{saleId:x.id,accept:true});await refreshCouponMarket();},c);
-      btn("Refize òf la",async()=>{await call("/coupon/decision",{saleId:x.id,accept:false});await refreshCouponMarket();},c);}
-    for(const x of d.outgoing||[]){const c=card(pendingBox);el("p",`Òf ou voye bay ${x.buyer}: ${x.units} koupon ${x.asset}.`,c);btn("Anile òf la",async()=>{await call("/coupon/decision",{saleId:x.id,accept:false});await refreshCouponMarket();},c);}
+    for(const x of d.incoming||[]){const c=card(pendingBox);el("p",`Ansyen demann: ${x.seller} · ${x.units} koupon ${x.asset} · ${G(Math.round(x.price*100))}.`,c);
+      btn("Konfime ansyen demann",async()=>{await call("/coupon/decision",{saleId:x.id,accept:true});await refreshCouponMarket();},c);
+      btn("Refize",async()=>{await call("/coupon/decision",{saleId:x.id,accept:false});await refreshCouponMarket();},c);}
+    for(const x of d.outgoing||[]){const c=card(pendingBox);el("p",`Ansyen vant an atant: ${x.buyer} · ${x.units} koupon ${x.asset}.`,c);btn("Anile ansyen vant lan",async()=>{await call("/coupon/decision",{saleId:x.id,accept:false});await refreshCouponMarket();},c);}
     rankBox.replaceChildren();
     for(const a of ["or","diamant","univers","multivers"]){const data=d.leaderboards?.[a]||{}, panel=card(rankBox);el("h3",`${a.toUpperCase()} · Pri: ${G(d.prices?.[a]||0)} / koupon · Fon prim Top 10: ${G(d.pools?.[a]||0)}`,panel);
       el("p","Klasman an konte tout koupon moun nan achte depi dènye reset la, menm si li revann yo.",panel);
@@ -1045,8 +1014,8 @@ A.onAuthStateChanged(auth,async user=>{zone.replaceChildren();hide?.disconnect()
   const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data(); if(u?.status!=="active")return;
   if(!u.app)return panel();
   // Kliyan yon app klone: montre sèlman sa ki pèmèt
-  const clean=()=>{for(const d of document.querySelectorAll("details"))if(!/Voye|Envoy|Send|Enviar|Istorik|Historique|History|Historial|Operasyon pou|Ajan boss|Koupon|Kat/.test(d.querySelector("summary")?.textContent||""))d.hidden=true;
-    for(const b of document.querySelectorAll(".tiles button"))if(!/Voye|Istorik|Envoy|Historique|Kat|Koupon/.test(b.textContent))b.hidden=true};
+  const clean=()=>{for(const d of document.querySelectorAll("details"))if(!/Voye|Envoy|Send|Enviar|Istorik|Historique|History|Historial|Operasyon pou|Ajan boss/.test(d.querySelector("summary")?.textContent||""))d.hidden=true;
+    for(const b of document.querySelectorAll(".tiles button"))if(!/Voye|Istorik|Envoy|Historique/.test(b.textContent))b.hidden=true};
   hide=new MutationObserver(clean);hide.observe(document.body,{childList:true,subtree:true});clean();
 });
 </script>
@@ -1061,42 +1030,5 @@ async function brand(slug){ if(!slug)return;
   if(d.logo){const s=document.createElement("style");s.textContent=`body>h2::before{background-image:url("${d.logo}")!important}`;document.body.append(s)}}
 brand(new URLSearchParams(location.search).get("app")).catch(()=>{});
 A.onAuthStateChanged(auth,async user=>{if(!user)return;const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data();if(u?.app)brand(u.app).catch(()=>{})});
-</script>
-
-<script>
-(()=>{
-  const parsePhone = raw => {
-    const value = String(raw || "").trim();
-    try { const u = new URL(value); const q = u.searchParams.get("biznis") || u.searchParams.get("phone") || u.searchParams.get("payto"); if (q) return q.replace(/\D/g, "").slice(-8); } catch {}
-    const m = value.match(/(?:LABEACASH:|tel:)?(\d{8})$/i); return m ? m[1] : "";
-  };
-  async function scanInto(target) {
-    if (!navigator.mediaDevices?.getUserMedia) throw Error("Navigatè a pa bay aksè kamera. Ouvri sit la sou HTTPS.");
-    if (!("BarcodeDetector" in window)) throw Error("Navigatè sa a pa sipòte lekti QR kamera. Mete Chrome ajou oswa antre nimewo a manyèlman.");
-    const detector = new BarcodeDetector({ formats: ["qr_code"] });
-    const overlay = document.createElement("div"); overlay.className = "scan-overlay";
-    const box = document.createElement("div"); box.className = "scan-box"; overlay.append(box);
-    const title = document.createElement("h3"); title.textContent = "Eskane QR LABEACASH"; box.append(title);
-    const video = document.createElement("video"); video.setAttribute("playsinline", ""); video.autoplay = true; box.append(video);
-    const hint = document.createElement("p"); hint.textContent = "Mete QR la devan kamera a."; box.append(hint);
-    const close = document.createElement("button"); close.type = "button"; close.textContent = "Fèmen kamera"; box.append(close); document.body.append(overlay);
-    let stream, stopped = false, raf = 0;
-    const stop = () => { stopped = true; cancelAnimationFrame(raf); stream?.getTracks().forEach(t => t.stop()); overlay.remove(); };
-    close.onclick = stop;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false }); video.srcObject = stream; await video.play();
-      const tick = async () => { if (stopped) return; try { if (video.readyState >= 2) { const codes = await detector.detect(video); if (codes.length) { const phone = parsePhone(codes[0].rawValue); if (phone.length === 8) { target.value = phone; target.dispatchEvent(new Event("input", { bubbles: true })); stop(); return; } hint.textContent = "QR sa a pa gen yon nimewo LABEACASH ki valab."; } } } catch {} raf = requestAnimationFrame(tick); };
-      tick();
-    } catch (e) { stop(); throw e; }
-  }
-  const attach = root => root.querySelectorAll?.('input[type="tel"]:not([data-qr-ready])').forEach(input => {
-    input.dataset.qrReady = "1";
-    const wrap = document.createElement("div"); wrap.style.cssText = "display:flex;gap:.35rem;align-items:center";
-    input.parentNode.insertBefore(wrap, input); wrap.append(input); const button = document.createElement("button"); button.type = "button"; button.textContent = "📷 Eskane QR"; button.style.cssText = "width:auto;min-width:7.5rem;padding:.75rem;font-size:.85rem"; wrap.append(button);
-    button.addEventListener("click", async () => { button.disabled = true; try { await scanInto(input); } catch (e) { alert(e.message); } finally { button.disabled = false; } });
-  });
-  const start = () => { attach(document); new MutationObserver(records => records.forEach(r => r.addedNodes.forEach(n => { if (n.nodeType === 1) { if (n.matches?.('input[type="tel"]')) attach(n.parentNode); attach(n); } }))).observe(document.body, { childList: true, subtree: true }); };
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
-})();
 </script>
 </body></html>
