@@ -17,6 +17,8 @@ messaging.onBackgroundMessage(payload => {
     icon: LOGO,
     badge: LOGO,
     image: payload.notification?.image || LOGO,
+    tag: String(payload.data?.eventId || payload.messageId || ((title + '|' + (payload.notification?.body || '')).slice(0, 180))),
+    renotify: false,
     data: { url: payload.data?.url || '/' }
   };
   return self.registration.showNotification(title, options);
