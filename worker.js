@@ -198,6 +198,7 @@ async function payWalletTo(t, me, recipientUid, amountInput, feeType, txType, id
 
 const routes = {
   async "/transfer"(t, me, b, id) {
+    fresh(me);
     if (b.toPhone) b.toUid = (await t.get("lc_phones/" + String(b.toPhone).replace(/\D/g, "").slice(-8)))?.uid;
     return payWalletTo(t, me, b.toUid, b.amount, "transfer", "transfer", id, false);
   },
@@ -360,11 +361,11 @@ Object.assign(routes, {
     const fee = await feeOf(t, kind, amount);
     if (kind === "deposit") {
       must(fee < amount && String(b.proof).startsWith("data:image/jpeg") && b.proof.length < 400000, "Screenshot la manke.");
-      const ref = b.method + "_" + safe(b.ref);
+      const ref = b.method.toLowerCase() + "_" + safe(String(b.ref || "").trim().toUpperCase());
       await once(t, "lc_refs/" + ref); t.set("lc_refs/" + ref, { id });
       t.set("lc_proofs/" + id, { uid: me.uid, proof: b.proof });
     } else { fresh(me); need(b.account, "Nimewo kont lan manke."); add(t, "lc_users/" + me.uid, u, "balance", -amount - fee); }
-    t.set("lc_cash/" + id, { uid: me.uid, kind, method: b.method, amount, fee, account: String(b.account || ""), bankName: String(b.bankName || ""), ref: String(b.ref || ""), status: "pending", at: now() });
+    t.set("lc_cash/" + id, { uid: me.uid, app: u.app || "", kind, method: b.method, amount, fee, account: String(b.account || ""), bankName: String(b.bankName || ""), ref: String(b.ref || ""), status: "pending", at: now() });
     return [];
   },
   async "/admin/cash"(t, me, b, id) {
@@ -455,7 +456,7 @@ Object.assign(routes, {
   async "/loan/request"(t, me, b, id) {
     const u = await user(t, me.uid), n = cents(b.amount);
     must(n <= (u.maxLoan || 0), "Montan an depase limit ou.");
-    t.set("lc_loans/" + id, { uid: me.uid, principal: n, status: "requested", at: now() });
+    t.set("lc_loans/" + id, { uid: me.uid, app: u.app || "", principal: n, status: "requested", at: now() });
     return [];
   },
   async "/admin/loan"(t, me, b, id) { // type: regular (days, count) | irregular (days: 7, 15, 30)
@@ -468,7 +469,7 @@ Object.assign(routes, {
     await wallet(t, microId((await user(t, l.uid, false)).app), -l.principal); await bump(t, l.uid, "card", l.principal);
     const total = regular ? Math.round(l.principal * 1.2) : l.principal, step = regular ? days / count : days;
     t.set(p, { type: b.type, total, rest: total, extra: 0, paid: 0, step: Math.max(1, Math.round(step)), installment: regular ? Math.ceil(total / count) : 0,
-      nextDue: Date.now() + Math.max(1, Math.round(step)) * DAY, end: regular ? Date.now() + days * DAY : 0, penalized: false, status: "open" });
+      startAt: Date.now(), installmentIndex: 0, nextDue: Date.now() + step * DAY, end: regular ? Date.now() + days * DAY : 0, penalized: false, status: "open" });
     return [[l.uid, `Prè ${G(l.principal)} apwouve, li sou kat ou.`]];
   },
   async "/loan/pay"(t, me, b) {
@@ -499,8 +500,7 @@ Object.assign(routes, {
     const u = await user(t, b.uid, false);
     must(b.force || !(u.balance || u.reserve || u.commission || u.card || u.cardDebt), "Kont sa a gen lajan oswa dèt. Voye force: true.");
     log(t, id, me, "siprime " + u.name + " " + u.phone, need(String(b.reason || "").trim(), "Ekri rezon sipresyon an."), b.uid);
-    for (const x of await query(env, "lc_tx", "parties", "ARRAY_CONTAINS", b.uid))
-      if (x.parties.every(p => p === b.uid || p === "root")) t.del(x.path);
+    // Les transactions restent conservées pour l'audit, même après la fermeture d'un compte.
     for (const p of ["lc_users/" + b.uid, "lc_ids/" + b.uid, "lc_phones/" + u.phone]) t.del(p);
     if (u.nif) t.del("lc_nifs/" + String(u.nif).replace(/\s/g, "").toUpperCase());
     return [];
@@ -536,16 +536,15 @@ Object.assign(routes, {
   },
   async "/admin/purge"(t, me, b, id, env) { // ekspòte done yo AVAN
     need(b.archive, "Di ki kote achiv la ye.");
-    const old = await query(env, "lc_tx", "at", "LESS_THAN", need(b.before, "Dat la manke."), 400);
-    old.forEach(x => t.del(x.path));
-    log(t, id, me, `netwayaj ${old.length} liy anvan ${b.before}; achiv: ${b.archive}`, b.reason);
+    // Historik finansye ak journal odit yo imitab: pa efase yo atravè yon endpoint.
+    must(false, "Suppression désactivée : exportez et archivez les historiques hors ligne avant toute politique de conservation.");
     return [];
   }
 });
 
 // Chak jou: prelèvman otomatik ak penalite 20%
 async function daily(env) {
-  for (const x of await query(env, "lc_loans", "status", "EQUAL", "open", 300)) {
+  for (const x of await query(env, "lc_loans", "status", "EQUAL", "open", 1000)) {
     if (x.nextDue > Date.now()) continue;
     await atomic(env, async t => {
       const l = await t.get(x.path);
@@ -561,9 +560,13 @@ async function daily(env) {
         l.extra += Math.round(l.rest * 0.2); l.penalized = true;
         if (l.type === "month") t.set("lc_users/" + l.uid, { cardBlocked: true });
       }
-      l.nextDue = Date.now() + l.step * DAY;
+      // Avanse depi dat echeans ki te deja fikse a; pa janm rekalkile depi lè cron an pase.
+      // Sa evite glisman chak jou epi konsève etap fraksyonè yo (eg. 10 jou / 6 vèsman).
+      l.startAt = l.startAt || (l.nextDue - l.step * DAY);
+      l.installmentIndex = (l.installmentIndex || 0) + 1;
+      l.nextDue = l.startAt + (l.installmentIndex + 1) * l.step * DAY;
       saveLoan(t, x.path, l);
-    }).catch(() => {});
+    }).catch(e => console.error("Échec du traitement quotidien du prêt", x.path, e));
   }
 }
 
@@ -781,7 +784,7 @@ Object.assign(routes, {
       must(m.status === "resetting", "Reset pa kòmanse.");
       const touched = new Map();
       for (const a of ASSETS) {
-        for (const field of ["c_" + a, boughtField(env, a)]) {
+        for (const field of [boughtField(env, a)]) {
           for (const u of await query(env, "lc_users", field, "GREATER_THAN", 0, 40)) {
             const d = touched.get(u.path) || {}; d[field] = 0; touched.set(u.path, d);
           }
@@ -831,7 +834,7 @@ Object.assign(routes, {
 });
 
 // ===== Klonaj: apps lòt Mikwokredi =====
-const APP_ALLOWED = ["/transfer", "/confirm", "/token", "/profile/photo", "/agent/deposit", "/agent/withdraw", "/boss/reserve", "/boss/nominate", "/agent/apply-boss", "/report", "/request/create", "/loan/request", "/loan/pay", "/card/pay", "/app/members", "/coupon/order", "/coupon/order/cancel", "/coupon/match", "/coupon/offer", "/coupon/decision", "/coupon/market"];
+const APP_ALLOWED = ["/cash/request", "/transfer", "/confirm", "/token", "/profile/photo", "/agent/deposit", "/agent/withdraw", "/boss/reserve", "/boss/nominate", "/agent/apply-boss", "/report", "/request/create", "/loan/request", "/loan/pay", "/card/pay", "/app/members", "/coupon/order", "/coupon/order/cancel", "/coupon/match", "/coupon/offer", "/coupon/decision", "/coupon/market"];
 const microId = app => app ? "micro_app_" + app : "micro";
 const monthsAfter = (anchor, n) => { const d = new Date(anchor), day = d.getUTCDate(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + n);
   d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate())); return d.getTime(); };
@@ -1138,10 +1141,36 @@ Object.assign(routes, {
 
 // ===== App klone: prè, limit, kontak, manm, kontwòl Root LABEACash =====
 Object.assign(routes, {
+  async "/app/cash-requests"(t, me, b, id, env) {
+    await ownApp(t, me, b.app);
+    const pending = await query(env, "lc_cash", "status", "EQUAL", "pending", 1000), out = [];
+    for (const x of pending) {
+      if ((x.app || "") !== b.app) continue;
+      const u = await t.get("lc_users/" + x.uid);
+      if (u?.app === b.app) out.push({ id: x.path.split("/")[1], kind: x.kind, method: x.method, amount: x.amount / 100, fee: x.fee / 100, name: u.name, phone: u.phone, at: x.at });
+    }
+    b._data = out; return [];
+  },
+  async "/app/cash-decision"(t, me, b, id, env) {
+    await ownApp(t, me, b.app);
+    const p = "lc_cash/" + safe(b.opId), c = await doc(t, p);
+    must(c.status === "pending" && (c.app || "") === b.app, "Demande introuvable ou déjà traitée.");
+    const u = await user(t, c.uid, false);
+    must(u.app === b.app, "Cette demande n'appartient pas à votre application.", 403);
+    if (c.kind === "deposit" && b.approve) await bump(t, c.uid, "balance", c.amount - c.fee);
+    if (c.kind === "withdraw" && !b.approve) await bump(t, c.uid, "balance", c.amount + c.fee);
+    if (b.approve) { await share(t, c.fee, null, c.uid); record(t, id, { type: c.kind, parties: [c.uid, "app:" + b.app], amount: c.amount, fee: c.fee }); }
+    t.set(p, { status: b.approve ? "done" : "refused" });
+    log(t, id, me, c.kind + (b.approve ? " approved" : " refused"), b.reason, c.uid);
+    return [[c.uid, `Votre demande de ${c.kind === "deposit" ? "dépôt" : "retrait"} de ${G(c.amount)} a été ${b.approve ? "approuvée" : "refusée"}.`]];
+  },
   async "/app/loans"(t, me, b, id, env) {
     await ownApp(t, me, b.app);
     const out = [];
-    for (const x of await query(env, "lc_loans", "status", "EQUAL", "requested", 20)) {
+    const scoped = await query(env, "lc_loans", "app", "EQUAL", b.app, 1000);
+    const legacy = await query(env, "lc_loans", "status", "EQUAL", "requested", 1000);
+    const all = [...new Map([...scoped, ...legacy].map(x => [x.path, x])).values()].filter(x => x.status === "requested");
+    for (const x of all) {
       const u = await t.get("lc_users/" + x.uid);
       if (u?.app === b.app) out.push({ id: x.path.split("/")[1], name: u.name, amount: x.principal / 100 });
     }
@@ -1225,7 +1254,13 @@ Object.assign(routes, {
 });
 
 async function notify(env, list) {
-  const todo = list.filter(x => x[0]).slice(0, 35);
+  const seen = new Set();
+  const todo = list.filter(x => {
+    if (!x || !x[0]) return false;
+    const key = String(x[0]) + "|" + String(x[1] || "") + "|" + String(x[2] || "");
+    if (seen.has(key)) return false;
+    seen.add(key); return true;
+  }).slice(0, 35);
   if (!todo.length) return;
   // id la kòmanse ak tan ki ranvèse a: dènye yo parèt anvan
   await fs(env, DB + ":commit", { writes: todo.map(([uid, text, go]) => ({ update: {
