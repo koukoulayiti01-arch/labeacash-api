@@ -26,7 +26,8 @@ import * as A from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js"
 import * as F from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {getMessaging,getToken,onMessage,isSupported} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js";
 const VAPID = "BFbTMC4WZYo--w5TVKSx21ETBVxB0hrwDFCTd8g1DMK36UgSYx8WeI89W0PuC1AJjZ3vw-6iuQQBMWZ2oJxFQE0";
-// Rele l apre koneksyon, sou yon klik bouton
+// Kenbe yon sèl listener foreground aktif, menm si itilizatè a peze bouton an plizyè fwa.
+let foregroundMessageUnsubscribe = null;
 async function aktiveNotifikasyon(app, auth, API) {
   if (!(await isSupported())) return false;
   if ((await Notification.requestPermission()) !== "granted") return false;
@@ -38,13 +39,19 @@ async function aktiveNotifikasyon(app, auth, API) {
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + await auth.currentUser.getIdToken() },
     body: JSON.stringify({ token, requestId: crypto.randomUUID() })
   });
-  onMessage(messaging, p => sw.showNotification(p.notification?.title || "LABEACASH", {
-    body: p.notification?.body || "Ou gen yon nouvo notifikasyon.",
-    icon: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png",
-    badge: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png",
-    image: p.notification?.image || "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png",
-    data: { url: "/" }
-  }));
+  foregroundMessageUnsubscribe?.();
+  foregroundMessageUnsubscribe = onMessage(messaging, p => {
+    const title = p.notification?.title || "LABEACASH";
+    const body = p.notification?.body || "Ou gen yon nouvo notifikasyon.";
+    const tag = String(p.data?.eventId || p.messageId || (title + "|" + body)).slice(0, 180);
+    sw.showNotification(title, {
+      body,
+      icon: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png",
+      badge: "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png",
+      image: p.notification?.image || "https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png",
+      tag, renotify: false, data: { url: "/" }
+    });
+  });
   return r.ok;
 }
 
@@ -194,8 +201,10 @@ function askPassword() {
     const i = input(d, "Modpas", "password");
     const end = () => { d.close(); d.remove(); };
     btn("Konfime", async () => {
-      await A.reauthenticateWithCredential(auth.currentUser, A.EmailAuthProvider.credential(auth.currentUser.email, i.value));
-      await auth.currentUser.getIdToken(true); end(); ok();
+      try {
+        await A.reauthenticateWithCredential(auth.currentUser, A.EmailAuthProvider.credential(auth.currentUser.email, i.value));
+        await auth.currentUser.getIdToken(true); const password = i.value; i.value = ""; end(); ok(password);
+      } catch (e) { no(e); end(); }
     }, d);
     btn("Anile", async () => { end(); no(Error("Anile.")); }, d);
     d.showModal();
@@ -230,13 +239,14 @@ async function client(uid) {
     ops.replaceChildren();
     for (const d of s.docs) { const o = d.data();
       if (o.status === "pending" && o.expires > Date.now())
-        btn(`Konfime retrè ${G(o.amount)}`, async () => { await askPassword(); await call("/confirm", { opId: d.id }); say("Retrè fèt."); }, ops);
+        btn(`Konfime retrè ${G(o.amount)}`, async () => { const password = await askPassword(); await call("/confirm", { opId: d.id, password }); say("Retrè fèt."); }, ops);
     }
   });
   const t = section("Voye lajan"), phone = input(t, "Telefòn moun lan", "tel"), ta = input(t, "Montan (G)", "number");
   btn("Voye", async () => {
     if (!confirm(`Voye ${ta.value} G bay ${phone.value}?`)) return;
-    await call("/transfer", { toPhone: phone.value, amount: ta.value }); say("Lajan an ale."); ta.value = "";
+    const password = await askPassword();
+    await call("/transfer", { toPhone: phone.value, amount: ta.value, password }); say("Lajan an ale."); ta.value = "";
   }, t);
   for (const [kind, title] of [["deposit", "Depo"], ["withdraw", "Retrè"]]) {
     const s = section(title), m = select(s, METHODS), a = input(s, "Montan (G)", "number");
@@ -490,8 +500,11 @@ function confirmPassword() {
     const i = input(d, "Modpas", "password");
     const end = () => { d.close(); d.remove(); };
     d.oncancel = () => { d.remove(); no(Error("Anile.")); };
-    btn("Konfime", async () => { await A.reauthenticateWithCredential(auth.currentUser, A.EmailAuthProvider.credential(auth.currentUser.email, i.value));
-      await auth.currentUser.getIdToken(true); end(); ok(); }, d);
+    btn("Konfime", async () => {
+      try { await A.reauthenticateWithCredential(auth.currentUser, A.EmailAuthProvider.credential(auth.currentUser.email, i.value));
+        await auth.currentUser.getIdToken(true); const password = i.value; i.value = ""; end(); ok(password);
+      } catch (e) { no(e); end(); }
+    }, d);
     btn("Anile", async () => { end(); no(Error("Anile.")); }, d);
     d.showModal();
   });
@@ -517,7 +530,7 @@ async function client(uid) {
     btn("Peye ak balans nòmal", async () => {
       if (!qrAmount.value || Number(qrAmount.value) <= 0) throw Error("Mete yon montan valab.");
       if (!confirm(`Peye ${qrAmount.value} G bay biznis ${bizPhone}?`)) return;
-      await confirmPassword(); await call("/qr/pay", { toPhone: bizPhone, amount: qrAmount.value });
+      const password = await confirmPassword(); await call("/qr/pay", { toPhone: bizPhone, amount: qrAmount.value, password });
       alert("Peman QR fèt."); qrAmount.value = "";
     }, qrPay);
   }
@@ -527,7 +540,7 @@ async function client(uid) {
     if (l) {
       const d = card(zone); el("h3", `Peye ${l.owner}: ${l.name}`, d);
       const a = input(d, "Montan (G)", "number"); if (l.amount) { a.value = l.amount / 100; a.readOnly = true; }
-      btn("Peye", async () => { if (!confirm(`Peye ${a.value} G bay ${l.owner}?`)) return; await confirmPassword(); await call("/link/pay", { linkId, amount: a.value }); alert("Peman fèt."); }, d);
+      btn("Peye", async () => { if (!confirm(`Peye ${a.value} G bay ${l.owner}?`)) return; const password = await confirmPassword(); await call("/link/pay", { linkId, amount: a.value, password }); alert("Peman fèt."); }, d);
     }
   }
   const k = section("Lyen peman"), n = input(k, "Non (egz. Sandal)"), p = input(k, "Pri (kite vid pou montan lib)", "number");
@@ -543,7 +556,7 @@ async function client(uid) {
   F.onSnapshot(F.doc(db, "lc_users", uid), d => { const u = d.data() || {};
     info.textContent = `Lajan prè sou kat: ${G(u.card)} · Kredi 30 jou: ${G((u.cardLimit || 0) - (u.cardDebt || 0))}${u.cardBlocked ? " · KAT BLOKE" : ""}`; });
   const m = input(c, "Telefòn biznis la", "tel"), ma = input(c, "Montan (G)", "number");
-  btn("Achte ak kat", async () => { if (!confirm(`Peye ${ma.value} G bay ${m.value}?`)) return; await confirmPassword(); await call("/card/pay", { phone: m.value, amount: ma.value }); alert("Acha fèt."); }, c);
+  btn("Achte ak kat", async () => { if (!confirm(`Peye ${ma.value} G bay ${m.value}?`)) return; const password = await confirmPassword(); await call("/card/pay", { phone: m.value, amount: ma.value, password }); alert("Acha fèt."); }, c);
 
   const q = section("QR ak parennaj"), qr = el("div", "", q);
   btn("Montre QR biznis mwen", async () => { const u = await get("lc_users", uid); if (!u.merchant) throw Error("Kont ou poko yon biznis afilye.");
@@ -1306,4 +1319,56 @@ A.onAuthStateChanged(auth,user=>{stop?.();notes=[];bell.hidden=!user;if(!user)re
   stop=F.onSnapshot(F.query(F.collection(db,"lc_notes"),F.where("uid","==",who),F.orderBy(F.documentId()),F.limit(20)),s=>{notes=s.docs.map(d=>d.data());badge()},e=>console.warn(e.message));
 });
 </script>
+
+<script type="module">
+import {getApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import * as A from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import * as F from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const API="https://labeacash-api.labeabiznis.workers.dev", auth=A.getAuth(getApp()), db=F.getFirestore(getApp());
+const panel=document.createElement("section");panel.id="receiptCenter";panel.className="c";
+panel.style.cssText="background:#fff;color:#14233d;border:1px solid #d9e2ef;border-radius:14px;padding:1rem;margin:1rem 0;box-shadow:0 8px 24px #0b1f4412";
+const title=document.createElement("h3");title.textContent="Mes reçus & activités";title.style.color="#123b78";panel.append(title);
+const hint=document.createElement("p");hint.textContent="Chèche resi transfè, depo, retrè, rekèt, siyalizasyon ak aksyon administratif.";hint.style.color="#53657d";panel.append(hint);
+const query=document.createElement("input");query.type="search";query.placeholder="🔎 Nimewo resi, aktivite, estati oswa app";query.setAttribute("aria-label","Chèche resi");panel.append(query);
+const search=document.createElement("button");search.type="button";search.textContent="Rechèch resi";panel.append(search);
+const results=document.createElement("div");results.setAttribute("aria-live","polite");panel.append(results);
+const dash=document.getElementById("dash");(dash||document.getElementById("in")||document.body).after(panel);
+panel.hidden=true;
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money=c=>((Number(c)||0)/100).toFixed(2)+" HTG";
+function printReceipt(r){
+  const w=window.open("","_blank","width=700,height=800");
+  if(!w){alert("Navigatè a bloke fenèt resi a. Otorize popup pou LABEACash.");return;}
+  w.opener=null;
+  const date=new Date(r.createdAt||Date.now()).toLocaleString();
+  const html=`<!doctype html><html lang="ht"><meta charset="utf-8"><title>${esc(r.receiptNo)}</title><style>body{font:15px Arial,sans-serif;color:#17243b;max-width:620px;margin:35px auto;padding:20px}header{text-align:center;border-bottom:2px solid #1767a8;padding-bottom:16px}h1{color:#1767a8;margin:0}small{color:#667}table{width:100%;border-collapse:collapse;margin:24px 0}td{padding:11px 4px;border-bottom:1px solid #ddd}td:first-child{color:#526176}td:last-child{text-align:right;font-weight:600}.status{padding:8px 12px;background:#edf4fa;border-radius:8px;display:inline-block}footer{text-align:center;color:#667;font-size:12px;margin-top:30px}@media print{button{display:none}}</style><header><h1>LABEACash</h1><p>RESI OFISYÈL AKTIVITE</p><h2>${esc(r.receiptNo)}</h2><span class="status">${esc(r.status)}</span></header><table><tr><td>Aktivite</td><td>${esc(r.label)}</td></tr><tr><td>Dat</td><td>${esc(date)}</td></tr><tr><td>App</td><td>${esc(r.app||"LABEACash")}</td></tr><tr><td>Montan</td><td>${r.amountCents?esc(money(r.amountCents)):"—"}</td></tr><tr><td>Referans demann</td><td>${esc(r.requestId||r.receiptNo)}</td></tr></table><p>Dokiman sa a konfime aktivite ki make anlè a anrejistre nan LABEACash. Estati a presize si se yon demann an atant oswa yon operasyon ki reyalize.</p><footer>LABEACash · Sécurité · Transparence · Traçabilité</footer><script>window.onload=()=>window.print()<\/script></html>`;
+  w.document.open();w.document.write(html);w.document.close();
+}
+async function runSearch(){
+  const user=auth.currentUser;if(!user)return;
+  search.disabled=true;results.replaceChildren();const loading=document.createElement("p");loading.textContent="Rechèch ap fèt…";results.append(loading);
+  try{
+    const response=await fetch(API+"/receipts/search",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+await user.getIdToken()},cache:"no-store",body:JSON.stringify({q:query.value.trim(),requestId:crypto.randomUUID()})});
+    const data=await response.json();if(!response.ok||!data.ok)throw Error(data.message||"Rechèch resi a echwe.");
+    results.replaceChildren();const rows=Array.isArray(data.data)?data.data:[];
+    if(!rows.length){const empty=document.createElement("p");empty.textContent="Pa gen resi ki koresponn ak rechèch sa a.";results.append(empty);return;}
+    for(const r of rows){const card=document.createElement("article");card.style.cssText="border:1px solid #dbe3ee;border-radius:10px;padding:.8rem;margin:.6rem 0;background:#f8fbff";
+      const h=document.createElement("strong");h.textContent=r.label||"Aktivite LABEACash";card.append(h);
+      const meta=document.createElement("p");meta.style.cssText="font-size:.86rem;color:#53657d;margin:.35rem 0";meta.textContent=`${r.receiptNo||"San referans"} · ${new Date(r.createdAt||Date.now()).toLocaleString()} · ${r.status||"ANREJISTRE"}`;card.append(meta);
+      if(r.amountCents){const amount=document.createElement("p");amount.textContent="Montan: "+money(r.amountCents);card.append(amount);}
+      const print=document.createElement("button");print.type="button";print.textContent="Jenere / Enprime resi PDF";print.onclick=()=>printReceipt(r);card.append(print);results.append(card);
+    }
+  }catch(e){results.replaceChildren();const err=document.createElement("p");err.textContent=e.message;results.append(err);}
+  finally{search.disabled=false;}
+}
+search.addEventListener("click",runSearch);query.addEventListener("keydown",e=>{if(e.key==="Enter")runSearch();});
+A.onAuthStateChanged(auth,async user=>{
+  panel.hidden=!user;if(!user){results.replaceChildren();return;}
+  try{const snap=await F.getDoc(F.doc(db,"lc_users",user.uid));const profile=snap.data();
+    const root=["jjeffersonfaulg@gmail.com","jefflande01@gmail.com"].includes(String(user.email||"").toLowerCase());
+    panel.hidden=!root&&profile?.status!=="active";
+  }catch{panel.hidden=false;}
+});
+</script>
+
 </body></html>
