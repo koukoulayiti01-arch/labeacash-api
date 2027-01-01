@@ -1227,6 +1227,10 @@ Object.assign(routes, {
 async function notify(env, list) {
   const todo = list.filter(x => x[0]).slice(0, 35);
   if (!todo.length) return;
+  // id la kòmanse ak tan ki ranvèse a: dènye yo parèt anvan
+  await fs(env, DB + ":commit", { writes: todo.map(([uid, text, go]) => ({ update: {
+    name: `${DB}/lc_notes/${1e13 - Date.now()}_${crypto.randomUUID()}`,
+    fields: fields({ uid, text, go: go || "", at: new Date().toISOString() }) } })) });
   const r = await fs(env, DB + ":batchGet", { documents: [...new Set(todo.map(x => `${DB}/lc_users/${x[0]}`))] });
   const tokens = Object.fromEntries(r.filter(x => x.found).map(x => [x.found.name.split("/").pop(), plain(x.found.fields).fcmToken]));
   const auth = "Bearer " + await google(env);
@@ -1318,9 +1322,10 @@ export default {
           body: new URLSearchParams({ secret: env.TURNSTILE_SECRET, response: String(a.captcha) }) })).json();
         must(c.success && /^\S+@\S+$/.test(a.email), "Demann lan pa valab.");
         await atomic(env, async t => t.set("lc_archive/" + crypto.randomUUID(), { email: a.email.slice(0, 120), text: String(a.text || "").slice(0, 500), status: "open", at: now() }));
+        ctx.waitUntil(notify(env, [["root", "Nouvo demann achiv", "Achiv ak netwayaj"]]).catch(() => {}));
         return reply({ ok: true, message: "Demann ou resevwa, n ap chèche." });
       }
-      if (req.method === "POST" && path === "/register") { await register(req, env); return reply({ ok: true }); }
+      if (req.method === "POST" && path === "/register") { await register(req, env); ctx.waitUntil(notify(env, [["root", "Nouvo enskripsyon ap tann apwobasyon", "Demann an atant"]]).catch(() => {})); return reply({ ok: true }); }
       must(req.method === "POST" && (["/coupon/market", "/market/list"].includes(path) || Object.hasOwn(routes, path) || path === "/app/list"), "Route sa a pa egziste: " + path, 404);
       const me = await whoami(req, env);
       must(!path.startsWith("/admin/") || me.root, "Admin Root sèlman.", 403);
@@ -1349,6 +1354,14 @@ export default {
         if (b.phone && /^\/(agent|boss)\//.test(path)) must(((await t.get("lc_users/" + b.uid))?.app || "") === (mine?.app || ""), "Moun sa a pa nan app ou a.", 403);
         t.apps = new Set();
         const out = await routes[path](t, me, b, id, env);
+        const news = { "/cash/request": ["Nouvo demann depo / retrè", "Demann depo"], "/request/create": ["Nouvo rekèt", "Rekèt"],
+          "/report": ["Nouvo siyalman", "Baz done ak siyalman"], "/loan/request": ["Nouvo demann prè", "Prè yo"] }[path];
+        if (news) {
+          // rekèt ak prè yon app klone ale jwenn Root app la
+          if (mine?.app && (path === "/loan/request" || path === "/request/create"))
+            for (const u of csv((await t.get("lc_apps/" + mine.app))?.roots)) out.push([u, news[0] + " nan app ou", "Jesyon avanse"]);
+          else out.push(["root", news[0], news[1]]);
+        }
         must(t.apps.size < 2 || path === "/transfer" || path === "/admin/x" || path.startsWith("/app/"), "Operasyon ant 2 app pa otorize.", 403);
         t.set("lc_req/" + id, { path });
         if (/^\/(admin|app)\//.test(path)) t.set("lc_log/a_" + id, { action: path + (b.col ? " " + b.col : "") + (b.amount ? " " + b.amount : ""), reason: String(b.reason || ""), uid: String(b.uid || b.agentUid || b.docId || ""), by: me.email, at: now() });
