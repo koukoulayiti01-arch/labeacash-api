@@ -49,7 +49,7 @@ async function aktiveNotifikasyon(app, auth, API) {
 }
 
 const API="https://labeacash-api.labeabiznis.workers.dev", ROOTS=["jjeffersonfaulg@gmail.com","jefflande01@gmail.com"];
-const app=initializeApp({"apiKey": "AIzaSyClPCzSdx1hmgPkHEEgDBVY_5dP0EVUn_k", "authDomain": "labea-sa.firebaseapp.com", "projectId": "labea-sa", "messagingSenderId": "862183593354", "appId": "1:862183593354:web:08885e2cc0f3459cbf2473"}), auth=A.getAuth(app), db=F.getFirestore(app);
+const app=initializeApp({"apiKey": "AIzaSyClPCzSdx1hmgPkHEEgDBVY_5dP0EVUn_k", "authDomain": "labea-sa.firebaseapp.com", "projectId": "labea-sa", "messagingSenderId": "862183593354", "appId": "1:862183593354:web:08885e2cc0f3459cbf2473"}), auth=A.getAuth(app), db=F.initializeFirestore(app,{localCache:F.persistentLocalCache({tabManager:F.persistentMultipleTabManager()})});
 const $=i=>document.getElementById(i), say=t=>{$("msg").textContent=t;scrollTo(0,0)};
 const run=f=>async e=>{e.preventDefault();try{await f(e)}catch(x){say(x.message)}};
 async function call(path, body = {}) {
@@ -1025,7 +1025,7 @@ A.onAuthStateChanged(auth,async user=>{zone.replaceChildren();hide?.disconnect()
   const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data(); if(u?.status!=="active")return;
   if(!u.app)return panel();
   // Kliyan yon app klone: montre sèlman sa ki pèmèt
-  const clean=()=>{for(const d of document.querySelectorAll("details"))if(!/Voye|Envoy|Send|Enviar|Istorik|Historique|History|Historial|Operasyon pou|Ajan boss|Kat debi|Signale|Rekèt/.test(d.querySelector("summary")?.textContent||""))d.hidden=true;
+  const clean=()=>{for(const d of document.querySelectorAll("details"))if(!/Voye|Envoy|Send|Enviar|Istorik|Historique|History|Historial|Operasyon pou|Ajan boss|Kat debi|Signale|Rekèt|Prè|LABEACard|Manm|Peye|Kat |koupon|Koupon/.test(d.querySelector("summary")?.textContent||""))d.hidden=true;
     for(const b of document.querySelectorAll(".tiles button"))if(!/Voye|Istorik|Envoy|Historique/.test(b.textContent))b.hidden=true};
   hide=new MutationObserver(clean);hide.observe(document.body,{childList:true,subtree:true});clean();
 });
@@ -1132,7 +1132,115 @@ function admin(){
 A.onAuthStateChanged(auth,async user=>{zone.replaceChildren();if(!user)return;
   if(ROOTS.includes(user.email)){if(user.emailVerified)admin();return}
   const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data();if(u?.status!=="active")return;
-  cardSection(u);if(!u.app)directSale();reportSection();
+  cardSection(u);directSale();reportSection();
+});
+</script>
+<style>#allTicker{position:fixed;left:0;right:0;bottom:4.4rem;z-index:6;overflow:hidden;white-space:nowrap;background:#0b1f44;color:#fff;font-size:.8rem;padding:.3rem 0}#allTicker span{display:inline-block;padding-left:100%;animation:allm 25s linear infinite}@keyframes allm{to{transform:translateX(-100%)}}</style>
+<script type="module">
+import {getApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import * as A from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import * as F from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const API="https://labeacash-api.labeabiznis.workers.dev", ROOTS=["jjeffersonfaulg@gmail.com","jefflande01@gmail.com"];
+const auth=A.getAuth(getApp()), db=F.getFirestore(getApp());
+const zone=document.createElement("div"); document.body.append(zone);
+const el=(tag,text="",parent=zone)=>{const x=document.createElement(tag);x.textContent=text;parent.append(x);return x};
+const input=(p,ph,type="text")=>{const i=el("input","",p);i.placeholder=ph;i.type=type;return i};
+const btn=(label,fn,p)=>{const b=el("button",label,p);b.type="button";b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){alert(e.message)}b.disabled=false};return b};
+const section=title=>{const d=el("details");d.className="c";el("summary",title,d);return d};
+async function call(path,body={}){
+  const r=await fetch(API+path,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+await auth.currentUser.getIdToken()},body:JSON.stringify({...body,requestId:crypto.randomUUID()})});
+  const j=await r.json(); if(!j.ok)throw Error(j.message); return j;
+}
+const phoneOf=v=>v.replace(/\D/g,"").slice(-8);
+const ask=(label)=>{const v=prompt(label);if(v===null)throw Error("Anile.");return v};
+// Paj yon app klone: sèlman enfòmasyon app la
+async function tenant(slug){
+  const d=(await(await fetch(API+"/public/app?slug="+encodeURIComponent(slug))).json()).data; if(!d)return;
+  const foot=document.querySelector(".foot"); if(foot){foot.replaceChildren();el("b",d.name,foot);for(const x of [d.address,d.email,d.phone])if(x)el("div",x,foot)}
+  const swap=()=>{const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let n;while((n=w.nextNode()))if(n.parentNode.tagName!=="SCRIPT"&&/LABEA/i.test(n.nodeValue)&&!n.parentNode.closest("#allTicker"))n.nodeValue=n.nodeValue.replace(/LABEACard/gi,"Kat "+d.name).replace(/LABEA ?Cash|LABEA/gi,d.name)};
+  if(!/LABEA/i.test(d.name)){swap();let q;new MutationObserver(()=>{clearTimeout(q);q=setTimeout(swap,150)}).observe(document.body,{childList:true,subtree:true,characterData:true})}
+  const m=(await(await fetch(API+"/public/messages?app=_all")).json()).data||[];
+  if(m.length){const bar=el("div","",document.body);bar.id="allTicker";el("span",m.map(x=>x.text).join("   •   "),bar)}
+}
+function manage(root){
+  const s=section(root?"Tout Mikwokredi yo — ROOT":"Jesyon avanse app mwen"), pick=el("select","",s), box=el("div","",s);
+  const load=async()=>{const d=(await call("/app/list")).data;pick.replaceChildren();for(const a of d.mine)el("option",`${a.name} (${a.slug})`,pick).value=a.slug;draw()};
+  const draw=()=>{box.replaceChildren();const app=pick.value;if(!app)return void el("p","Pa gen app.",box);
+    const go=async(path,body={})=>{const r=await call(path,{app,...body});alert("Fèt.");return r};
+    if(root){for(const [l,a] of [["Modifye non","rename"],["Bloke","block"],["Debloke","unblock"],["Siprime app","delete"]])btn(l,async()=>{const name=a==="rename"?ask("Nouvo non"):"";if(!confirm(l+" "+app+"?"))return;await go("/admin/app",{action:a,name,reason:l});await load()},box)}
+    const list=el("div","",box);
+    btn("Manm yo",async()=>{const x=(await call("/app/members",{app})).data;list.replaceChildren();el("p",`${x.count} itilizatè`,list);for(const u of x.users)el("p",`${u.name} · ${u.phone} · ${u.role} · ${u.status}`,list)},box);
+    btn("Demann prè",async()=>{const x=(await call("/app/loans",{app})).data;list.replaceChildren();if(!x.length)el("p","Pa gen demann prè.",list);
+      for(const l of x){const k=el("div","",list);k.className="c";el("p",`${l.name} · ${l.amount} G`,k);
+        btn("Apwouve",async()=>{const regular=confirm("OK = regilye 20% · Anile = iregilye 2%");const days=ask(regular?"Dire total (jou)":"Peryòd (7, 15, 30)"),count=regular?ask("Konbyen vèsman?"):0;await go("/app/loan",{loanId:l.id,approve:true,type:regular?"regular":"irregular",days,count});k.remove()},k);
+        btn("Refize",async()=>{await go("/app/loan",{loanId:l.id,approve:false});k.remove()},k)}},box);
+    const tel=input(box,"Telefòn kliyan an","tel");
+    for(const [l,k] of [["Limit prè","maxLoan"],["Limit kat 30 jou","cardLimit"]])btn(l,async()=>go("/app/limits",{phone:phoneOf(tel.value),[k]:ask(l+" (G)")}),box);
+    btn("Fè l biznis (kat)",async()=>go("/app/limits",{phone:phoneOf(tel.value),merchant:true}),box);
+    btn("Debloke kat",async()=>go("/app/limits",{phone:phoneOf(tel.value),cardBlocked:false}),box);
+    const ph=input(box,"Telefòn app la"),em=input(box,"Imèl app la","email"),ad=input(box,"Adrès app la");
+    btn("Anrejistre kontak (ranpli toude 3 chan yo)",async()=>go("/app/contact",{telephone:ph.value,email:em.value,address:ad.value}),box);
+  };
+  pick.onchange=draw; s.ontoggle=()=>{if(s.open)load().catch(e=>alert(e.message))};
+  if(root){const m=section("Bandeau pou tout app yo — ROOT"),t=input(m,"Mesaj (220 karaktè)"),l=el("div","",m);
+    const show=async()=>{const x=await F.getDocs(F.query(F.collection(db,"lc_public_messages"),F.where("app","==","_all")));l.replaceChildren();for(const d of x.docs)btn("Efase: "+d.data().text,async()=>{await call("/admin/app-ticker",{messageId:d.id,reason:"efase"});await show()},l)};
+    btn("Ajoute",async()=>{await call("/admin/app-ticker",{text:t.value,reason:"bandeau"});t.value="";await show()},m);btn("Montre mesaj yo",show,m)}
+}
+const slug=new URLSearchParams(location.search).get("app"); let done=false;
+const brandOnce=s=>{if(s&&!done){done=true;tenant(s).catch(()=>{})}}; brandOnce(slug);
+A.onAuthStateChanged(auth,async user=>{zone.replaceChildren();if(!user)return;
+  if(ROOTS.includes(user.email)){if(user.emailVerified)manage(true);return}
+  const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data();if(u?.status!=="active")return;
+  if(!u.app){manage(false);return}
+  brandOnce(u.app);const s=section("Manm Mikwokredi a"),p=el("p","",s);
+  s.ontoggle=async()=>{if(s.open&&!p.textContent)try{p.textContent=(await call("/app/members",{app:u.app})).data.count+" itilizatè"}catch(e){p.textContent=e.message}};
+});
+</script>
+<script type="module">
+import {getApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import * as A from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import * as F from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const API="https://labeacash-api.labeabiznis.workers.dev", ROOTS=["jjeffersonfaulg@gmail.com","jefflande01@gmail.com"];
+const auth=A.getAuth(getApp()), db=F.getFirestore(getApp());
+const zone=document.createElement("div"); document.body.append(zone);
+const el=(tag,text="",parent=zone)=>{const x=document.createElement(tag);x.textContent=text;parent.append(x);return x};
+const input=(p,ph,type="text")=>{const i=el("input","",p);i.placeholder=ph;i.type=type;return i};
+const btn=(label,fn,p)=>{const b=el("button",label,p);b.type="button";b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){alert(e.message)}b.disabled=false};return b};
+async function call(path,body={}){
+  const r=await fetch(API+path,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+await auth.currentUser.getIdToken()},body:JSON.stringify({...body,requestId:crypto.randomUUID()})});
+  const j=await r.json(); if(!j.ok)throw Error(j.message); return j;
+}
+const G=c=>((c||0)/100).toFixed(2)+" G", ASSETS=["or","diamant","univers","multivers"];
+function panel(root){
+  const s=el("details");s.className="c";el("summary","Konpetisyon koupon app mwen",s);
+  const pick=el("select","",s), box=el("div","",s);
+  const run=async(sub,body={})=>(await call("/app/coupon-admin",{app:pick.value,sub,...body}));
+  const draw=async()=>{box.replaceChildren();if(!pick.value)return;const d=(await run("view")).data;
+    el("h3","Estati: "+d.status,box);
+    const act=(label,action,extra={})=>btn(label,async()=>{if(!confirm(label+"?"))return;await run("market",{action,...extra});await draw()},box);
+    if(d.status==="ready")act("Louvri konpetisyon","start");
+    if(d.status==="active")btn("Kanpe konpetisyon",async()=>{if(!confirm("Fèmen konpetisyon app sa a? Òf ki poko matche yo ap anile epi koupon rezève yo ap retounen."))return;await run("market",{action:"stop"});let x;do{x=await run("market",{action:"stopBatch"})}while(!x.data?.done);await draw()},box);
+    if(d.status==="stopping")btn("Kontinye fèmen konpetisyon",async()=>{let x;do{x=await run("market",{action:"stopBatch"})}while(!x.data?.done);await draw()},box);
+    if(d.status==="stopped"){
+      for(const w of d.winners||[])el("p",`#${w.rank} ${w.name} · ${w.asset} · ${w.coupons} koupon · Prim ${G(Math.round(w.prize*100))} · ${w.paid?"Peye":"An atant"}`,box);
+      act("Peye tout prim ki poko peye","payAll");act("Rès fon prim sou Mikwokredi app la","sweepRemainder");
+      btn("Reset koupon yo",async()=>{if(!confirm("Retire tout koupon kliyan app la? Sa fèt sèlman apre prim yo fin peye ak rès fon an transfere."))return;await run("market",{action:"reset"});let x;do{x=await run("market",{action:"resetBatch"})}while(!x.data?.done);await draw()},box)}
+    if(d.status==="resetting")btn("Kontinye reset",async()=>{let x;do{x=await run("market",{action:"resetBatch"})}while(!x.data?.done);await draw()},box);
+    for(const a of ASSETS){
+      const prize=d.prizes?.[a]||{};
+      el("p",`${a}: pri ${G(d.prices?.[a])} · fon prim ${G(d.pools?.[a])} · Prim espesyal: ${prize.title||"Pa defini"}`,box);
+      btn("Chanje pri "+a,async()=>{const price=prompt("Pri yon koupon (G)");if(price&&Number(price)>0){await run("market",{action:"price",asset:a,price});await draw()}},box);
+      btn("Konfigire prim "+a,async()=>{const title=prompt("Tit prim lan",prize.title||"");if(title===null||!title.trim())return;const value=prompt("Valè / deskripsyon kout prim lan",prize.value||"");if(value===null)return;const description=prompt("Deskripsyon prim lan",prize.description||"");if(description===null)return;await run("prize",{asset:a,title,value,description});await draw()},box);
+      for(const x of d.leaderboards?.[a]?.top10||[])el("p",`#${x.rank} ${x.name} · ${x.coupons} koupon · prim ${G(x.prize)}`,box)}
+    const tel=input(box,"Telefòn kliyan an"), asset=el("select","",box);for(const a of ASSETS)el("option",a,asset);const n=input(box,"Kantite","number");
+    for(const [label,op] of [["Ajoute koupon","add"],["Retire koupon","remove"]])btn(label,async()=>{await run("modify",{phone:tel.value.replace(/\D/g,"").slice(-8),asset:asset.value,op,amount:n.value});alert("Fèt.")},box);
+  };
+  pick.onchange=()=>draw().catch(e=>alert(e.message));
+  s.ontoggle=async()=>{if(!s.open||pick.options.length)return;try{for(const a of (await call("/app/list")).data.mine)el("option",a.name,pick).value=a.slug;await draw()}catch(e){alert(e.message)}};
+}
+A.onAuthStateChanged(auth,async user=>{zone.replaceChildren();if(!user)return;
+  if(ROOTS.includes(user.email)){if(user.emailVerified)panel(true);return}
+  const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data();if(u?.status==="active"&&!u.app)panel(false);
 });
 </script>
 </body></html>
