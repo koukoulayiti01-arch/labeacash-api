@@ -232,16 +232,17 @@ async function history(uid, parent) {
   if (!tx.length) el("p", "Poko gen tranzaksyon.", list);
 }
 
+const unsubs = [];
 async function client(uid) {
   // Retrè yon ajan kòmanse, k ap tann konfimasyon
   const ops = el("div");
-  F.onSnapshot(F.query(F.collection(db, "lc_ops"), F.where("clientUid", "==", uid)), s => {
+  unsubs.push(F.onSnapshot(F.query(F.collection(db, "lc_ops"), F.where("clientUid", "==", uid)), s => {
     ops.replaceChildren();
     for (const d of s.docs) { const o = d.data();
       if (o.status === "pending" && o.expires > Date.now())
         btn(`Konfime retrè ${G(o.amount)}`, async () => { const password = await askPassword(); await call("/confirm", { opId: d.id, password }); say("Retrè fèt."); }, ops);
     }
-  });
+  }));
   const t = section("Voye lajan"), phone = input(t, "Telefòn moun lan", "tel"), ta = input(t, "Montan (G)", "number");
   btn("Voye", async () => {
     if (!confirm(`Voye ${ta.value} G bay ${phone.value}?`)) return;
@@ -323,6 +324,7 @@ async function admin() {
 }
 
 A.onAuthStateChanged(auth, async user => {
+  unsubs.splice(0).forEach(u => u());
   zone.replaceChildren();
   if (!user) return;
   try {
@@ -521,6 +523,7 @@ function select(parent, options) { const s = el("select", "", parent); for (cons
 const card = box => { const d = el("div", "", box); d.className = "c"; return d; };
 const why = () => { const r = prompt("Rezon / nòt:"); if (!r) throw Error("Anile."); return r; };
 
+const unsubs = [];
 async function client(uid) {
   const bizPhone = new URLSearchParams(location.search).get("biznis");
   if (bizPhone) {
@@ -553,8 +556,8 @@ async function client(uid) {
   btn("Kreye lyen", async () => { await call("/link/create", { name: n.value, amount: p.value }); await links(); }, k);
 
   const c = section("Carte de crédit"), info = el("p", "", c);
-  F.onSnapshot(F.doc(db, "lc_users", uid), d => { const u = d.data() || {};
-    info.textContent = `Lajan prè sou kat: ${G(u.card)} · Kredi 30 jou: ${G((u.cardLimit || 0) - (u.cardDebt || 0))}${u.cardBlocked ? " · KAT BLOKE" : ""}`; });
+  unsubs.push(F.onSnapshot(F.doc(db, "lc_users", uid), d => { const u = d.data() || {};
+    info.textContent = `Lajan prè sou kat: ${G(u.card)} · Kredi 30 jou: ${G((u.cardLimit || 0) - (u.cardDebt || 0))}${u.cardBlocked ? " · KAT BLOKE" : ""}`; }));
   const m = input(c, "Telefòn biznis la", "tel"), ma = input(c, "Montan (G)", "number");
   btn("Achte ak kat", async () => { if (!confirm(`Peye ${ma.value} G bay ${m.value}?`)) return; const password = await confirmPassword(); await call("/card/pay", { phone: m.value, amount: ma.value, password }); alert("Acha fèt."); }, c);
 
@@ -564,11 +567,12 @@ async function client(uid) {
   btn("Kopye lyen parennaj mwen", async () => { const u = await get("lc_users", uid); await navigator.clipboard.writeText(`${location.origin}/?ref=${u.phone}`); alert("Kopye."); }, q);
   const biz = new URLSearchParams(location.search).get("biznis"); if (biz) { m.value = biz; c.open = true; }
   const bal = el("p", "", c);
-  F.onSnapshot(F.doc(db, "lc_users", uid), d => { const u = d.data() || {};
-    bal.textContent = `Crédit disponible : ${G(u.cob)} · Koupon: ` + ["or", "diamant", "univers", "multivers"].map(k => `${k} ${(u["c_" + k] || 0) / 100}`).join(", "); });
+  unsubs.push(F.onSnapshot(F.doc(db, "lc_users", uid), d => { const u = d.data() || {};
+    bal.textContent = `Crédit disponible : ${G(u.cob)} · Koupon: ` + ["or", "diamant", "univers", "multivers"].map(k => `${k} ${(u["c_" + k] || 0) / 100}`).join(", "); }));
 
   // Prim kategori yo parèt toupre enfòmasyon balans kliyan an.
-  const prizeBanner = document.createElement("div"); prizeBanner.className = "c";
+  document.getElementById("prizeBanner")?.remove();
+  const prizeBanner = document.createElement("div"); prizeBanner.className = "c"; prizeBanner.id = "prizeBanner";
   prizeBanner.style.cssText = "margin:.7rem 0;border:1px solid #d5aa50;background:linear-gradient(135deg,#18243a,#332716);";
   const prizeDetails = document.createElement("details"); prizeDetails.className = "c";
   const prizeSummary = document.createElement("summary"); prizeSummary.textContent = "🏆 Consulter les prix des coupons";
@@ -584,10 +588,8 @@ async function client(uid) {
   const marketStatus = el("p","",market), ownedBox=el("p","",market), ordersBox=el("div","",market), pendingBox=el("div","",market), rankBox=el("div","",market);
   async function refreshCouponMarket(){
     const result=await call("/coupon/market",{}), d=result.data||{};
-    market.hidden = d.status !== "active";
     marketStatus.textContent=`Concours : ${d.status||"indisponible"}. Le marché associe automatiquement les offres compatibles.`;
     ownedBox.textContent="Vos coupons : "+["or","diamant","univers","multivers"].map(a=>`${a}: ${d.owned?.[a]?.count||0} disponib · ${(d.owned?.[a]?.bought||0)} achte total`).join(" · ");
-    prizeDetails.open = false;
     prizeDetails.querySelectorAll(".prize-entry").forEach(n=>n.remove());
     for(const a of ["or","diamant","univers","multivers"]){
       const prize=d.prizes?.[a]||{};
@@ -598,6 +600,7 @@ async function client(uid) {
       if(prize.image){const im=el("img","",c);im.src=prize.image;im.alt="Image du prix "+a;im.style.cssText="width:90px;height:90px;object-fit:cover;border-radius:12px";}
       const detail=el("div","",c);detail.style.flex="1";
       el("strong",a.toUpperCase(),detail);
+      el("p","Prix d’un coupon : "+G(d.prices?.[a]||0),detail);
       el("p",prize.title||"Prix non encore annoncé",detail);
       if(prize.value)el("p","Valeur / prix : "+prize.value,detail);
       if(prize.description)el("small",prize.description,detail);
@@ -624,6 +627,11 @@ async function client(uid) {
       allSearch.oninput=()=>{const q=allSearch.value.toLowerCase();for(const child of all.children)child.hidden=!child.textContent.toLowerCase().includes(q);};
     }
   }
+  prizeDetails.ontoggle=async()=>{
+    if(!prizeDetails.open||prizeDetails.querySelector(".prize-entry,.prize-loading"))return;
+    const wait=el("p","Chargement…",prizeDetails);wait.className="prize-loading";
+    try{await refreshCouponMarket();}catch(e){alert(e.message);}finally{wait.remove();}
+  };
   btn("Pibliye demann acha / òf vant otomatik",async()=>{
     if(!marketUnits.value||Number(marketUnits.value)<=0)throw Error("Mete yon kantite pozitif.");
     const side=marketSide.value,asset=marketAsset.value;
@@ -713,12 +721,12 @@ async function admin() {
     if(!file)return "";
     const url=URL.createObjectURL(file),img=new Image();
     try{img.src=url;await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;});
-      let scale=Math.min(1,900/Math.max(img.width,img.height));
+      let scale=Math.min(1,600/Math.max(img.width,img.height));
       const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");
       canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));
       ctx.drawImage(img,0,0,canvas.width,canvas.height);
       let data=canvas.toDataURL("image/jpeg",.72);
-      if(data.length>450000){scale*=.65;canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));ctx.drawImage(img,0,0,canvas.width,canvas.height);data=canvas.toDataURL("image/jpeg",.62);}
+      if(data.length>150000){scale*=.65;canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));ctx.drawImage(img,0,0,canvas.width,canvas.height);data=canvas.toDataURL("image/jpeg",.62);}
       if(data.length>480000)throw Error("Foto a twò lou. Chwazi yon foto ki pi piti.");
       return data;
     }finally{URL.revokeObjectURL(url);}
@@ -816,6 +824,8 @@ async function admin() {
 }
 
 A.onAuthStateChanged(auth, async user => {
+  unsubs.splice(0).forEach(u => u());
+  document.getElementById("prizeBanner")?.remove();
   zone.replaceChildren();
   if (!user) return;
   try {
@@ -843,7 +853,7 @@ new MutationObserver(add).observe(document.body,{childList:true,subtree:true});a
 </script>
 <style id="bank">
 :root{color-scheme:light;--navy:#0b1f44;--blue:#1554c0;--ink:#172033;--muted:#667085;--line:#e4e8f0;--bg:#f5f7fa;--sh:0 1px 2px #0b1f440d,0 6px 20px #0b1f440a}
-*{box-sizing:border-box;text-shadow:none!important}
+*{box-sizing:border-box;text-shadow:none!important;backdrop-filter:none!important}
 body{background:var(--bg)!important;color:var(--ink)!important;font:15px/1.55 Inter,system-ui,Roboto,sans-serif!important;max-width:40rem!important;margin:auto!important;padding:0 1rem 2rem!important}
 .falling{display:none!important}
 body>h2{display:flex;align-items:center;gap:.7rem;margin:0 -1rem 1rem!important;padding:.8rem 1rem!important;background:#fff;border-bottom:1px solid var(--line);color:var(--navy)!important;font-size:1.05rem;letter-spacing:.14em}
@@ -1272,7 +1282,7 @@ A.onAuthStateChanged(auth,async user=>{zone.replaceChildren();if(!user)return;
   const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data();if(u?.status==="active"&&!u.app)panel(false);
 });
 </script>
-<style>.scroll{max-height:55vh;overflow-y:auto;overscroll-behavior:contain;padding-right:.2rem}#bell{position:fixed;top:.6rem;right:.6rem;z-index:50;width:auto;border-radius:50px!important;padding:.4rem .8rem!important}</style>
+<style>dialog .scroll{max-height:55vh;overflow-y:auto}#bell{position:fixed;top:.6rem;right:.6rem;z-index:50;width:auto;border-radius:50px!important;padding:.4rem .8rem!important}</style>
 <script>
 (()=>{
 const items=b=>[...b.children].filter(e=>e.matches("p,div.c,div.row"));
