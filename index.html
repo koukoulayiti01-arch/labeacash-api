@@ -1088,10 +1088,29 @@ function drawCard(u,brand){
   x.fillStyle="#fff";x.beginPath();x.roundRect(690,310,280,280,20);x.fill();x.drawImage(q.querySelector("canvas"),700,320,260,260);
   return c;
 }
+const LOGO="https://i.postimg.cc/bwrxNDC1/Photoroom-20250221-084946.png";
+const loadImg=src=>new Promise(ok=>{if(!src)return ok(null);const i=new Image();i.crossOrigin="anonymous";i.onload=()=>ok(i);i.onerror=()=>ok(null);i.src=src});
+async function cardBrand(u){
+  if(!u.app)return {name:"LABEACash",logo:LOGO};
+  const d=(await(await fetch(API+"/public/app?slug="+encodeURIComponent(u.app))).json()).data||{};
+  return {name:d.name||u.app,logo:d.logo||""};
+}
+function drawBack(name,logo){
+  const c=document.createElement("canvas");c.width=1012;c.height=638;const x=c.getContext("2d");
+  const g=x.createLinearGradient(0,0,1012,638);g.addColorStop(0,"#0f172a");g.addColorStop(1,"#064e3b");
+  x.fillStyle=g;x.beginPath();x.roundRect(0,0,1012,638,48);x.fill();
+  x.textAlign="center";
+  if(logo){const k=Math.min(220/logo.width,200/logo.height),wd=logo.width*k,ht=logo.height*k;x.drawImage(logo,506-wd/2,240-ht/2,wd,ht)}
+  else{x.fillStyle="#1d4ed8";x.beginPath();x.arc(506,240,95,0,7);x.fill();x.fillStyle="#fff";x.font="800 110px system-ui,sans-serif";x.fillText(name.charAt(0).toUpperCase(),506,278)}
+  x.fillStyle="#fff";x.font="800 54px system-ui,sans-serif";x.fillText("Kat Kredi "+name,506,430,940);
+  x.fillStyle="#cbd5e1";x.font="400 30px system-ui,sans-serif";x.fillText("Bank Timoun Yo • 0% Enterè",506,492);
+  return c;
+}
 function cardSection(u){
-  const s=section("Kat debi mwen"), box=el("div","",s);let c;
-  s.ontoggle=()=>{if(!s.open||c)return;c=drawCard(u,document.querySelector("body>h2").textContent);c.style.cssText="width:100%;height:auto";box.append(c)};
-  btn("Telechaje kat la",async()=>{if(!c){c=drawCard(u,document.querySelector("body>h2").textContent)}const a=document.createElement("a");a.href=c.toDataURL("image/png");a.download="kat-"+u.phone+".png";a.click()},s);
+  const s=section("Kat debi mwen"), box=el("div","",s);let ready;
+  const build=()=>ready||=(async()=>{const b=await cardBrand(u),logo=await loadImg(b.logo);return {front:drawCard(u,b.name),back:drawBack(b.name,logo)}})().catch(e=>{ready=null;throw e});
+  s.ontoggle=async()=>{if(!s.open||box.children.length)return;try{const c=await build();if(box.children.length)return;for(const k of [c.front,c.back]){k.style.cssText="width:100%;height:auto;margin-bottom:.6rem";box.append(k)}}catch(e){alert(e.message)}};
+  for(const [label,side] of [["Telechaje devan","front"],["Telechaje dèyè","back"]])btn(label,async()=>{const c=await build(),a=document.createElement("a");a.href=c[side].toDataURL("image/png");a.download=`kat-${u.phone}-${side==="front"?"devan":"deye"}.png`;a.click()},s);
 }
 // ---- Vann koupon dirèkteman ----
 function directSale(){
