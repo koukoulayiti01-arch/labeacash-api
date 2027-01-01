@@ -1,4 +1,4 @@
-// LABEACASH API v3.1 — CORS allowlist + pi bon jesyon erè. Sekrè: FIREBASE_SERVICE_ACCOUNT, TURNSTILE_SECRET. Varyab: ALLOWED_ORIGINS, ALLOWED_ORIGIN, ROOT_EMAILS, FIREBASE_API_KEY
+// LABEACASH API V11 — CORS allowlist + pi bon jesyon erè. Sekrè: FIREBASE_SERVICE_ACCOUNT, TURNSTILE_SECRET. Varyab: ALLOWED_ORIGINS, ALLOWED_ORIGIN, ROOT_EMAILS, FIREBASE_API_KEY
 const PID = "labea-sa";
 const DB = `projects/${PID}/databases/(default)/documents`;
 const API = "https://firestore.googleapis.com/v1/";
@@ -13,6 +13,7 @@ const part = s => JSON.parse(new TextDecoder().decode(unb64(s)));
 const RSA = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
 
 let cache = { t: "", exp: 0 };
+let couponPriceCache = { value: null, exp: 0 };
 async function google(env) {
   if (cache.exp > Date.now() + 60000) return cache.t;
   const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT);
@@ -30,6 +31,18 @@ async function google(env) {
   must(j.access_token, "Koneksyon Google echwe.", 500);
   cache = { t: j.access_token, exp: Date.now() + j.expires_in * 1000 };
   return cache.t;
+}
+
+async function verifyFinancialPassword(env, me, password) {
+  must(typeof password === "string" && password.length >= 8 && password.length <= 128,
+    "Modpas obligatwa pou konfime operasyon sa a.", 401);
+  must(env.FIREBASE_API_KEY, "Konfigirasyon Firebase API key manke.", 500);
+  const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${env.FIREBASE_API_KEY}`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: me.email, password, returnSecureToken: false })
+  });
+  const result = await r.json();
+  must(r.ok && result.localId === me.uid, "Modpas la pa kòrèk.", 401);
 }
 
 async function whoami(req, env) {
@@ -320,6 +333,41 @@ async function query(env, coll, field, op, value, limit = 200) {
     where: { fieldFilter: { field: { fieldPath: field }, op, value: val(value) } } } });
   const out = r.filter(x => x.document).map(x => ({ path: x.document.name.split("/documents/")[1], ...plain(x.document.fields) }));
   return scoped ? out.filter(x => sameApp(env, x)).slice(0, limit) : out;
+}
+
+const RECEIPT_LABELS = {
+  "/transfer": "Transfè lajan", "/qr/pay": "Peman QR", "/agent/deposit": "Depo kliyan",
+  "/agent/withdraw": "Demann retrè ajan", "/confirm": "Konfimasyon retrè",
+  "/cash/request": "Demann depo oswa retrè", "/request/create": "Rekèt sèvis",
+  "/report": "Siyalizasyon Admin Root", "/loan/request": "Demann prè", "/loan/pay": "Ranbousman prè",
+  "/coupon/order": "Òf acha oswa vant koupon", "/coupon/order/cancel": "Anilasyon òf koupon",
+  "/coupon/decision": "Desizyon sou vant koupon", "/coupon/offer": "Demann vant koupon",
+  "/profile/photo": "Mizajou foto pwofil", "/token": "Enskripsyon notifikasyon",
+  "/admin/user": "Chanjman sou kont itilizatè", "/admin/fees": "Mizajou frè", "/admin/shares": "Mizajou distribisyon frè",
+  "/admin/reserve": "Ajisteman rezèv ajan", "/admin/coupon": "Jesyon koupon",
+  "/admin/coupon-market": "Jesyon mache koupon", "/admin/coupon-prize": "Jesyon prim koupon",
+  "/app/create": "Kreyasyon app klone", "/app/renew": "Renouvèlman app klone",
+  "/app/recharge": "Rechaj mikwokredi", "/app/cashout": "Retrè mikwokredi",
+  "/app/credit": "Ajisteman balans kliyan", "/app/debit": "Retire sou balans kliyan",
+  "/app/request-done": "Tretman rekèt app", "/app/ally": "Jesyon alyans app"
+};
+const receiptStatus = path => ["/cash/request", "/request/create", "/report", "/loan/request", "/agent/withdraw", "/app/support"].includes(path) ? "AN ATANT" : "REYALIZE";
+function makeReceipt(me, b, path, id, app, at) {
+  const amount = Number(b.amount);
+  return {
+    receiptNo: "LB-" + new Date(at).getTime() + "-" + String(b.requestId || "").slice(0, 18),
+    uid: me.uid,
+    actorUid: me.uid,
+    actorEmail: String(me.email || "").slice(0, 160),
+    app: String(app || "").slice(0, 40),
+    action: path,
+    label: RECEIPT_LABELS[path] || (path.startsWith("/admin/") ? "Aksyon administratif" : path.startsWith("/app/") ? "Aksyon app klone" : "Aktivite LABEACash"),
+    status: receiptStatus(path),
+    amountCents: Number.isFinite(amount) && amount > 0 && amount < 1e12 ? Math.round(amount * 100) : 0,
+    targetUid: String(b.clientUid || b.toUid || b.uid || b.agentUid || "").slice(0, 128),
+    createdAt: at,
+    requestId: String(b.requestId || "").slice(0, 80)
+  };
 }
 async function queryOrderBook(env, limit = 500) {
   try {
@@ -666,7 +714,9 @@ async function cachedRanking(env, a) {
 }
 async function view(env, me) {
   const get = async p => { const [r] = await fs(env, DB + ":batchGet", { documents: [`${DB}/${scopePath(env, p)}`] }); return r.found ? plain(r.found.fields) : {}; };
-  const [s, prices, u] = await Promise.all([get("lc_market/state"), get("lc_config/coupon_prices"), get("lc_users/" + me.uid)]);
+  const priceTask = Date.now() < couponPriceCache.exp && couponPriceCache.value
+    ? Promise.resolve(couponPriceCache.value) : get("lc_config/coupon_prices").then(v => { couponPriceCache = { value: v, exp: Date.now() + 3000 }; return v; });
+  const [s, prices, u] = await Promise.all([get("lc_market/state"), priceTask, get("lc_users/" + me.uid)]);
   const ranks = await Promise.all(ASSETS.map(a => cachedRanking(env, a))), prizes = await Promise.all(ASSETS.map(a => get("lc_config/coupon_prize_" + a)));
   const winners = JSON.parse(s.winners || "[]"), out = { status: s.status || "ready", prices, pools: {}, owned: {}, leaderboards: {}, prizes: {}, winners: winners.map(w => ({ ...w, prize: w.prize / 100 })) };
   for (const a of ASSETS) {
@@ -743,7 +793,7 @@ Object.assign(routes, {
     const pay = async w => { await bump(t, w.uid, "balance", w.prize); m["pool_" + w.asset] -= w.prize; w.paid = true; };
     const saveWinners = () => save({ winners: JSON.stringify(winners), ...Object.fromEntries(ASSETS.map(a => ["pool_" + a, m["pool_" + a] || 0])) });
     let out = [];
-    if (b.action === "price") t.set("lc_config/coupon_prices", { [assetOf(b.asset)]: cents(b.price) });
+    if (b.action === "price") { t.set("lc_config/coupon_prices", { [assetOf(b.asset)]: cents(b.price) }); couponPriceCache = { value: null, exp: 0 }; }
     else if (b.action === "start") { must(m.status === "ready", "Pa posib kounye a."); save({ status: "active", winners: "[]" }); }
     else if (b.action === "stop") { must(m.status === "active", "Pa gen konpetisyon aktif."); save({ status: "stopping" }); b._data = { done: false }; }
     else if (b.action === "stopBatch") {
@@ -1271,7 +1321,7 @@ async function notify(env, list) {
   const auth = "Bearer " + await google(env);
   for (const [uid, text] of todo) if (tokens[uid]) await fetch(`https://fcm.googleapis.com/v1/projects/${PID}/messages:send`, {
     method: "POST", headers: { Authorization: auth, "Content-Type": "application/json" },
-    body: JSON.stringify({ message: { token: tokens[uid], notification: { title: "LABEACASH", body: text } } })
+    body: JSON.stringify({ message: { token: tokens[uid], notification: { title: "LABEACASH", body: text }, data: { eventId: b64u(enc.encode(uid + "|" + text + "|" + new Date().toISOString().slice(0, 16))).slice(0, 48) } } })
   });
 }
 
@@ -1350,7 +1400,7 @@ export default {
         return reply({ ok: true, data: a ? { name: a.name, logo: a.logo || "", phone: a.phone || "", email: a.email || "", address: a.address || "" } : null });
       }
       if (req.method === "GET" && path === "/public/messages") return reply({ ok: true, data: (await query(env, "lc_public_messages", "on", "EQUAL", true, 100)).filter(x => (x.app || "") === (new URL(req.url).searchParams.get("app") || "")).map(x => ({ text: x.text })) });
-      if (req.method === "GET") return reply({ ok: true, version: "labeacash-v3.2-coupon-isolation" });
+      if (req.method === "GET") return reply({ ok: true, version: "labeacash-v11-universal-receipts" });
       if (req.method === "POST" && path === "/archive") { // rechèch nan achiv
         const a = await req.json();
         const c = await (await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST",
@@ -1361,12 +1411,28 @@ export default {
         return reply({ ok: true, message: "Demann ou resevwa, n ap chèche." });
       }
       if (req.method === "POST" && path === "/register") { await register(req, env); ctx.waitUntil(notify(env, [["root", "Nouvo enskripsyon ap tann apwobasyon", "Demann an atant"]]).catch(() => {})); return reply({ ok: true }); }
-      must(req.method === "POST" && (["/coupon/market", "/market/list"].includes(path) || Object.hasOwn(routes, path) || path === "/app/list"), "Route sa a pa egziste: " + path, 404);
+      must(req.method === "POST" && (["/coupon/market", "/market/list", "/receipts/search"].includes(path) || Object.hasOwn(routes, path) || path === "/app/list"), "Route sa a pa egziste: " + path, 404);
       const me = await whoami(req, env);
       must(!path.startsWith("/admin/") || me.root, "Admin Root sèlman.", 403);
       const b = await req.json();
       must(/^[\w-]{8,64}$/.test(b.requestId), "requestId obligatwa.");
       const id = me.uid + "_" + b.requestId;
+      // Finans sansib yo verifye modpas la sou sèvè a; re-auth UI sèlman pa sifi.
+      if (["/transfer", "/qr/pay", "/confirm", "/link/pay", "/card/pay"].includes(path)) {
+        await verifyFinancialPassword(env, me, b.password);
+      }
+      if (path === "/receipts/search") {
+        const q = String(b.q || "").trim().toLowerCase().slice(0, 100);
+        const wantedUid = me.root ? String(b.uid || "").trim().slice(0, 128) : me.uid;
+        const structuredQuery = { from: [{ collectionId: "lc_receipts" }], limit: 500,
+          orderBy: [{ field: { fieldPath: "createdAt" }, direction: "DESCENDING" }] };
+        if (wantedUid) structuredQuery.where = { fieldFilter: { field: { fieldPath: "uid" }, op: "EQUAL", value: val(wantedUid) } };
+        let receipts = (await fs(env, DB + ":runQuery", { structuredQuery }))
+          .filter(x => x.document).map(x => ({ path: x.document.name.split("/documents/")[1], ...plain(x.document.fields) }));
+        if (q) receipts = receipts.filter(x => [x.receiptNo, x.label, x.action, x.status, x.actorEmail, x.uid, x.targetUid, x.app].some(v => String(v || "").toLowerCase().includes(q)));
+        receipts.sort((a, z) => String(z.createdAt || "").localeCompare(String(a.createdAt || "")));
+        return reply({ ok: true, data: receipts.slice(0, 100).map(({ path: _path, ...r }) => r) });
+      }
       let APP = "";
       if (path.startsWith("/app/coupon")) APP = safe(b.app);
       else if (/^\/(coupon|market)\//.test(path)) {
@@ -1400,6 +1466,8 @@ export default {
         must(t.apps.size < 2 || path === "/transfer" || path === "/admin/x" || path.startsWith("/app/"), "Operasyon ant 2 app pa otorize.", 403);
         t.set("lc_req/" + id, { path });
         if (/^\/(admin|app)\//.test(path)) t.set("lc_log/a_" + id, { action: path + (b.col ? " " + b.col : "") + (b.amount ? " " + b.amount : ""), reason: String(b.reason || ""), uid: String(b.uid || b.agentUid || b.docId || ""), by: me.email, at: now() });
+        const receipt = makeReceipt(me, b, path, id, mine?.app || APP || "", now());
+        t.set("lc_receipts/" + id, receipt);
         return out;
       });
       if (["/coupon/order", "/admin/cash", "/admin/balance", "/transfer", "/agent/deposit", "/app/credit"].includes(path)) {
