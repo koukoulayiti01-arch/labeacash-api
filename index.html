@@ -737,7 +737,7 @@ async function admin() {
   const s = section("Prè yo");
   const loans = list(s, "Demann prè", async box => {
     for (const l of await rows("lc_loans", F.where("status", "==", "requested"))) {
-      const d = card(box), u = await get("lc_users", l.uid) || {}; el("p", `${u.name} · ${G(l.principal)}`, d);
+      const u = await get("lc_users", l.uid) || {}; if (u.app) continue; const d = card(box); el("p", `${u.name} · ${G(l.principal)}`, d);
       btn("Apwouve", async () => {
         const type = confirm("OK = regilye 20% · Anile = iregilye 2%") ? "regular" : "irregular";
         const days = prompt(type === "regular" ? "Dire total (jou)" : "Peryòd (7, 15 oswa 30 jou)"), count = type === "regular" ? prompt("Konbyen vèsman?") : 0;
@@ -813,25 +813,6 @@ s.value=lang; s.onchange=()=>{localStorage.setItem("lang",s.value);location.relo
 function tr(){const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let n;while((n=w.nextNode())){const k=n.nodeValue.trim();if(L[k]&&n.parentNode.tagName!=="SCRIPT")n.nodeValue=L[k][i]}
 for(const e of document.querySelectorAll("input[placeholder]"))if(L[e.placeholder])e.placeholder=L[e.placeholder][i]}
 if(i!==undefined){tr();new MutationObserver(tr).observe(document.body,{childList:true,subtree:true})}
-</script><script>
-// Rechèch sou tout lis long, ak efè klasman
-(()=>{
-const enhance=()=>{
-  for(const p of document.querySelectorAll("p:not(.rank)")){const m=p.textContent.match(/^#(\d+) /);if(m){p.classList.add("rank");if(+m[1]<=3){p.classList.add("top");p.prepend(["🥇 ","🥈 ","🥉 "][m[1]-1])}}}
-  for(const box of document.querySelectorAll("div,details")){
-    if(box.dataset.search||box===document.body)continue;
-    const items=()=>[...box.children].filter(e=>e.matches("p,div.c"));
-    if(items().length<4)continue;
-    const prev=box.previousElementSibling; if(prev&&prev.placeholder&&prev.placeholder.startsWith("Chèche"))continue;
-    box.dataset.search=1;
-    const i=document.createElement("input");i.type="search";i.placeholder="🔍 Rechèch…";
-    i.oninput=()=>{const q=i.value.toLowerCase();for(const e of items())e.hidden=!e.textContent.toLowerCase().includes(q)};
-    box.before(i);
-    new MutationObserver(()=>{i.hidden=!items().length;if(i.value)i.oninput()}).observe(box,{childList:true});
-  }
-};
-let t;new MutationObserver(()=>{clearTimeout(t);t=setTimeout(enhance,200)}).observe(document.body,{childList:true,subtree:true});enhance();
-})();
 </script>
 <script>
 // Tout chan modpas rete kache, ak yon bouton pou montre l
@@ -1260,6 +1241,53 @@ function panel(root){
 A.onAuthStateChanged(auth,async user=>{zone.replaceChildren();if(!user)return;
   if(ROOTS.includes(user.email)){if(user.emailVerified)panel(true);return}
   const u=(await F.getDoc(F.doc(db,"lc_users",user.uid))).data();if(u?.status==="active"&&!u.app)panel(false);
+});
+</script>
+<style>.scroll{max-height:55vh;overflow-y:auto;overscroll-behavior:contain;padding-right:.2rem}#bell{position:fixed;top:.6rem;right:.6rem;z-index:50;width:auto;border-radius:50px!important;padding:.4rem .8rem!important}</style>
+<script>
+(()=>{
+const items=b=>[...b.children].filter(e=>e.matches("p,div.c,div.row"));
+const enhance=()=>{
+  for(const p of document.querySelectorAll("p:not(.rank)")){const m=p.textContent.match(/^#(\d+) /);if(m){p.classList.add("rank");if(+m[1]<=3){p.classList.add("top");p.prepend(["🥇 ","🥈 ","🥉 "][m[1]-1])}}}
+  for(const box of document.querySelectorAll("div")){
+    if(box.dataset.list)continue;
+    const cards=box.querySelectorAll(":scope>div.c,:scope>div.row").length, lines=box.querySelectorAll(":scope>p").length;
+    const plain=!box.classList.contains("c")&&!box.querySelector(":scope>input,:scope>button,:scope>select");
+    if(!(cards>=2||(plain&&(lines>=2))))continue;
+    if(box.querySelector(":scope>h3,:scope>details"))continue;
+    box.dataset.list=1;box.classList.add("scroll");
+    const prev=box.previousElementSibling;
+    if(prev?.tagName==="INPUT"&&/Chèche|Rechèch|Cherch|Search/i.test(prev.placeholder))continue;
+    const i=document.createElement("input");i.type="search";i.placeholder="🔍 Rechèch…";
+    const apply=()=>{const q=i.value.toLowerCase();for(const e of items(box))e.hidden=!!q&&!e.textContent.toLowerCase().includes(q)};
+    i.oninput=apply;box.before(i);new MutationObserver(()=>{i.hidden=!items(box).length;apply()}).observe(box,{childList:true});
+  }
+  // Prim yo: yo kache dèyè yon bouton
+  for(const h of document.querySelectorAll("h3:not([data-prize])")){if(!/PRIM ESPESYAL/i.test(h.textContent))continue;h.dataset.prize=1;
+    const box=h.parentElement,b=document.createElement("button");b.type="button";b.textContent="🏆 Prim";box.before(b);box.hidden=true;b.onclick=()=>box.hidden=!box.hidden}
+};
+let t;new MutationObserver(()=>{clearTimeout(t);t=setTimeout(enhance,200)}).observe(document.body,{childList:true,subtree:true});enhance();
+})();
+</script>
+<script type="module">
+import {getApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import * as A from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import * as F from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const ROOTS=["jjeffersonfaulg@gmail.com","jefflande01@gmail.com"], auth=A.getAuth(getApp()), db=F.getFirestore(getApp());
+const el=(tag,text,parent)=>{const x=document.createElement(tag);x.textContent=text;parent.append(x);return x};
+const bell=el("button","🔔",document.body);bell.id="bell";bell.type="button";bell.hidden=true;
+let stop,notes=[],key="";
+const go=name=>{const t=name&&[...document.querySelectorAll("details,h3")].find(x=>(x.tagName==="H3"?x:x.querySelector("summary"))?.textContent.includes(name));if(!t)return;if(t.tagName==="DETAILS")t.open=true;t.scrollIntoView({behavior:"smooth"})};
+const unread=()=>notes.filter(n=>n.at>(localStorage.getItem(key)||"")).length;
+const badge=()=>{const n=unread();bell.textContent=n?`🔔 ${n}`:"🔔"};
+bell.onclick=()=>{const d=el("dialog","",document.body);el("h3","Notifikasyon",d);const box=el("div","",d);box.className="scroll";
+  for(const n of notes){const k=el("div","",box);k.className="c";el("p",`${n.text} · ${new Date(n.at).toLocaleString()}`,k);k.onclick=()=>{d.remove();go(n.go)}}
+  if(!notes.length)el("p","Pa gen notifikasyon.",box);
+  const x=el("button","Fèmen",d);x.onclick=()=>d.remove();d.oncancel=()=>d.remove();d.showModal();
+  if(notes[0])localStorage.setItem(key,notes[0].at);badge()};
+A.onAuthStateChanged(auth,user=>{stop?.();notes=[];bell.hidden=!user;if(!user)return;
+  const who=ROOTS.includes(user.email)&&user.emailVerified?"root":user.uid;key="seen_"+who;badge();
+  stop=F.onSnapshot(F.query(F.collection(db,"lc_notes"),F.where("uid","==",who),F.orderBy(F.documentId()),F.limit(20)),s=>{notes=s.docs.map(d=>d.data());badge()},e=>console.warn(e.message));
 });
 </script>
 </body></html>
