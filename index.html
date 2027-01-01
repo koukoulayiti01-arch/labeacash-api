@@ -1,4 +1,4 @@
-<!doctype html><html lang="ht"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LABEACASH</title>
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LABEACASH</title>
 <style>
 :root{color-scheme:dark;--bg:#07111f;--glass:rgba(18,34,57,.72);--line:rgba(147,197,253,.22);--txt:#edf6ff;--accent:#70e1cf}
 *{box-sizing:border-box}body{font-family:system-ui;background:radial-gradient(circle at 10% 0,#173a55,var(--bg) 48%,#090d20);color:var(--txt);max-width:32rem;margin:auto;padding:1rem;min-height:100vh}
@@ -114,7 +114,7 @@ async function pending(){
     el("p",[u.name,u.phone,u.email,u.address,u.nif,u.parent].filter(Boolean).join(" · "),box);
     const p=(await F.getDoc(F.doc(db,"lc_ids",d.id))).data()||{};
     for(const src of [p.idPhoto,p.selfie]) if(src) el("img","",box).src=src;
-    for(const [label,status] of [["Apwouve","active"],["Refize","blocked"]]) el("button",label,box).onclick=run(async()=>{
+    for(const [label,status] of [["Apwouve","active"],["Refuser","blocked"]]) el("button",label,box).onclick=run(async()=>{
       const reason=status==="active"?"Apwouve":prompt("Rezon refi a?"); if(!reason) return;
       await call("/admin/user",{uid:d.id,status,reason,requestId:crypto.randomUUID()}); await pending();
     });
@@ -266,7 +266,7 @@ async function admin() {
       const u = (await F.getDoc(F.doc(db, "lc_users", r.uid))).data() || {};
       el("p", `${u.name} · ${r.kind} · ${r.method}${r.bankName ? " · Bank: " + r.bankName : ""} · ${G(r.amount)} · frè ${G(r.fee)} · ${r.account || r.ref}`, box);
       if (r.kind === "deposit") { const p = (await F.getDoc(F.doc(db, "lc_proofs", r.id))).data(); if (p) el("img", "", box).src = p.proof; }
-      for (const [label, approve] of [["Apwouve", true], ["Refize", false]]) btn(label, async () => {
+      for (const [label, approve] of [["Apwouve", true], ["Refuser", false]]) btn(label, async () => {
         const reason = prompt("Rezon / nòt:", label); if (!reason) return;
         await call("/admin/cash", { opId: r.id, approve, reason }); await load();
       }, box);
@@ -539,7 +539,7 @@ async function client(uid) {
   });
   btn("Kreye lyen", async () => { await call("/link/create", { name: n.value, amount: p.value }); await links(); }, k);
 
-  const c = section("Kat LABEACard"), info = el("p", "", c);
+  const c = section("Carte de crédit"), info = el("p", "", c);
   F.onSnapshot(F.doc(db, "lc_users", uid), d => { const u = d.data() || {};
     info.textContent = `Lajan prè sou kat: ${G(u.card)} · Kredi 30 jou: ${G((u.cardLimit || 0) - (u.cardDebt || 0))}${u.cardBlocked ? " · KAT BLOKE" : ""}`; });
   const m = input(c, "Telefòn biznis la", "tel"), ma = input(c, "Montan (G)", "number");
@@ -552,45 +552,53 @@ async function client(uid) {
   const biz = new URLSearchParams(location.search).get("biznis"); if (biz) { m.value = biz; c.open = true; }
   const bal = el("p", "", c);
   F.onSnapshot(F.doc(db, "lc_users", uid), d => { const u = d.data() || {};
-    bal.textContent = `Balans LABEACard: ${G(u.cob)} · Koupon: ` + ["or", "diamant", "univers", "multivers"].map(k => `${k} ${(u["c_" + k] || 0) / 100}`).join(", "); });
+    bal.textContent = `Crédit disponible : ${G(u.cob)} · Koupon: ` + ["or", "diamant", "univers", "multivers"].map(k => `${k} ${(u["c_" + k] || 0) / 100}`).join(", "); });
 
   // Prim kategori yo parèt toupre enfòmasyon balans kliyan an.
   const prizeBanner = document.createElement("div"); prizeBanner.className = "c";
   prizeBanner.style.cssText = "margin:.7rem 0;border:1px solid #d5aa50;background:linear-gradient(135deg,#18243a,#332716);";
+  const prizeDetails = document.createElement("details"); prizeDetails.className = "c";
+  const prizeSummary = document.createElement("summary"); prizeSummary.textContent = "🏆 Consulter les prix des coupons";
+  prizeDetails.append(prizeSummary); prizeBanner.append(prizeDetails);
   document.getElementById("info")?.after(prizeBanner);
 
   const market = section("Mache koupon otomatik — Achte / Vann");
   const marketSide = el("select", "", market);
-  el("option", "Mwen vle ACHTE", marketSide).value = "buy";
-  el("option", "Mwen vle VANN", marketSide).value = "sell";
+  el("option", "Acheter", marketSide).value = "buy";
+  el("option", "Vendre", marketSide).value = "sell";
   const marketAsset = el("select", "", market); for(const a of ["or","diamant","univers","multivers"]) el("option",a,marketAsset);
-  const marketUnits = input(market,"Kantite koupon (egz. 10)","number"); marketUnits.min="1"; marketUnits.step="1";
+  const marketUnits = input(market,"Quantité de coupons (ex. 10)","number"); marketUnits.min="1"; marketUnits.step="1";
   const marketStatus = el("p","",market), ownedBox=el("p","",market), ordersBox=el("div","",market), pendingBox=el("div","",market), rankBox=el("div","",market);
   async function refreshCouponMarket(){
     const result=await call("/coupon/market",{}), d=result.data||{};
-    marketStatus.textContent=`Konpetisyon: ${d.status||"?"}. Mache a chèche match otomatikman selon lòd piblikasyon an.`;
-    ownedBox.textContent="Koupon pa w: "+["or","diamant","univers","multivers"].map(a=>`${a}: ${d.owned?.[a]?.count||0} disponib · ${(d.owned?.[a]?.bought||0)} achte total`).join(" · ");
-    prizeBanner.replaceChildren();
-    const bannerTitle=document.createElement("h3");bannerTitle.textContent="🏆 PRIM ESPESYAL CHAK KATEGORI";prizeBanner.append(bannerTitle);
+    market.hidden = d.status !== "active";
+    marketStatus.textContent=`Concours : ${d.status||"indisponible"}. Le marché associe automatiquement les offres compatibles.`;
+    ownedBox.textContent="Vos coupons : "+["or","diamant","univers","multivers"].map(a=>`${a}: ${d.owned?.[a]?.count||0} disponib · ${(d.owned?.[a]?.bought||0)} achte total`).join(" · ");
+    prizeDetails.open = false;
+    prizeDetails.querySelectorAll(".prize-entry").forEach(n=>n.remove());
     for(const a of ["or","diamant","univers","multivers"]){
-      const prize=d.prizes?.[a]||{}, c=card(prizeBanner);c.style.cssText="display:flex;gap:.7rem;align-items:center;flex-wrap:wrap";
-      if(prize.image){const im=el("img","",c);im.src=prize.image;im.alt="Foto prim "+a;im.style.cssText="width:90px;height:90px;object-fit:cover;border-radius:12px";}
+      const prize=d.prizes?.[a]||{};
+      const catDetails=document.createElement("details"); catDetails.className="prize-entry";
+      const catSummary=document.createElement("summary"); catSummary.textContent="Prix du coupon "+a.toUpperCase();
+      catDetails.append(catSummary); prizeDetails.append(catDetails);
+      const c=card(catDetails);c.style.cssText="display:flex;gap:.7rem;align-items:center;flex-wrap:wrap";
+      if(prize.image){const im=el("img","",c);im.src=prize.image;im.alt="Image du prix "+a;im.style.cssText="width:90px;height:90px;object-fit:cover;border-radius:12px";}
       const detail=el("div","",c);detail.style.flex="1";
       el("strong",a.toUpperCase(),detail);
-      el("p",prize.title||"Prim poko anonse",detail);
-      if(prize.value)el("p","Valè / prim: "+prize.value,detail);
+      el("p",prize.title||"Prix non encore annoncé",detail);
+      if(prize.value)el("p","Valeur / prix : "+prize.value,detail);
       if(prize.description)el("small",prize.description,detail);
     }
     ordersBox.replaceChildren();
-    el("h3","Òf pa w ki poko fini",ordersBox);
-    for(const x of d.orders||[]){const c=card(ordersBox);el("p",`${x.side==="buy"?"Demann acha":"Òf vant"} · ${x.remaining} koupon ${x.asset} · ${G(Math.round(x.pricePerUnit*100))}/koupon`,c);
-      btn("Anile òf sa a",async()=>{if(!confirm("Anile òf la? Koupon ki poko vann yo ap retounen nan balans ou."))return;await call("/coupon/order/cancel",{orderId:x.id});await refreshCouponMarket();},c);}
-    if(!(d.orders||[]).length)el("p","Ou pa gen òf ki an atant.",ordersBox);
+    el("h3","Vos offres en attente",ordersBox);
+    for(const x of d.orders||[]){const c=card(ordersBox);el("p",`${x.side==="buy"?"Demande d’achat":"Offre de vente"} · ${x.remaining} koupon ${x.asset} · ${G(Math.round(x.pricePerUnit*100))}/koupon`,c);
+      btn("Annuler cette offre",async()=>{if(!confirm("Annuler cette offre ? Les coupons invendus seront restitués à votre solde."))return;await call("/coupon/order/cancel",{orderId:x.id});await refreshCouponMarket();},c);}
+    if(!(d.orders||[]).length)el("p","Vous n’avez aucune offre en attente.",ordersBox);
     // Kenbe ansyen demann dirèk yo vizib sèlman pou pèmèt fini tranzaksyon ki te deja an atant anvan mizajou a.
     pendingBox.replaceChildren();
     for(const x of d.incoming||[]){const c=card(pendingBox);el("p",`Ansyen demann: ${x.seller} · ${x.units} koupon ${x.asset} · ${G(Math.round(x.price*100))}.`,c);
-      btn("Konfime ansyen demann",async()=>{await call("/coupon/decision",{saleId:x.id,accept:true});await refreshCouponMarket();},c);
-      btn("Refize",async()=>{await call("/coupon/decision",{saleId:x.id,accept:false});await refreshCouponMarket();},c);}
+      btn("Confirmer l’ancienne demande",async()=>{await call("/coupon/decision",{saleId:x.id,accept:true});await refreshCouponMarket();},c);
+      btn("Refuser",async()=>{await call("/coupon/decision",{saleId:x.id,accept:false});await refreshCouponMarket();},c);}
     for(const x of d.outgoing||[]){const c=card(pendingBox);el("p",`Ansyen vant an atant: ${x.buyer} · ${x.units} koupon ${x.asset}.`,c);btn("Anile ansyen vant lan",async()=>{await call("/coupon/decision",{saleId:x.id,accept:false});await refreshCouponMarket();},c);}
     rankBox.replaceChildren();
     for(const a of ["or","diamant","univers","multivers"]){const data=d.leaderboards?.[a]||{}, panel=card(rankBox);el("h3",`${a.toUpperCase()} · Pri: ${G(d.prices?.[a]||0)} / koupon · Fon prim Top 10: ${G(d.pools?.[a]||0)}`,panel);
@@ -721,10 +729,10 @@ async function admin() {
   const compBox=el("div","",cm);
   async function refreshCouponAdmin(){const r=await call("/coupon/market",{}),d=r.data||{};compBox.replaceChildren();el("h3",`Estati konpetisyon: ${d.status}`,compBox);
     for(const asset of assets){const c=card(compBox);el("h3",`${asset.toUpperCase()} · Fon prim ${G(d.pools?.[asset]||0)}`,c);for(const w of (d.winners||[]).filter(x=>x.asset===asset)){el("p",`#${w.rank} ${w.name} · ${w.coupons} koupon · Prim ${G(Math.round(w.prize*100))} · ${w.paid?"Peye":"An atant"}`,c);if(!w.paid)btn("Peye prim sa a",async()=>{await call("/admin/coupon-market",{action:"payPrize",asset,rank:w.rank,reason:prompt("Rezon (fakiltatif):")||""});await refreshCouponAdmin();},c);}}
-    if(d.status==="active")btn("Kanpe konpetisyon an epi fèmen klasman an",async()=>{if(!confirm("Kanpe konpetisyon an? Òf ki poko matche yo ap anile, epi koupon vandè yo ap retounen."))return;await call("/admin/coupon-market",{action:"stop",reason:prompt("Rezon (fakiltatif):")||""});let done=false;while(!done){const x=await call("/admin/coupon-market",{action:"stopBatch"});done=!!x.data?.done;}await refreshCouponAdmin();},compBox);
+    if(d.status==="active")btn("Fermer les achats et les ventes et clôturer le classement",async()=>{if(!confirm("Kanpe konpetisyon an? Òf ki poko matche yo ap anile, epi koupon vandè yo ap retounen."))return;await call("/admin/coupon-market",{action:"stop",reason:prompt("Rezon (fakiltatif):")||""});let done=false;while(!done){const x=await call("/admin/coupon-market",{action:"stopBatch"});done=!!x.data?.done;}await refreshCouponAdmin();},compBox);
     if(d.status==="stopping")btn("Kontinye fèmen mache a",async()=>{let done=false;while(!done){const x=await call("/admin/coupon-market",{action:"stopBatch"});done=!!x.data?.done;}await refreshCouponAdmin();},compBox);
-    if(d.status==="stopped"){btn("Peye tout prim ki poko peye",async()=>{if(!confirm("Transfere tout prim ki poko peye sou balans nòmal ganyan yo?"))return;await call("/admin/coupon-market",{action:"payAll",reason:prompt("Rezon (fakiltatif):")||""});await refreshCouponAdmin();},compBox);btn("Transfere rès fon prim ki pa gen gayan bay LABEA",async()=>{if(!confirm("Rès fon prim yo ap ale sou balans sistèm LABEA."))return;await call("/admin/coupon-market",{action:"sweepRemainder",reason:prompt("Rezon (fakiltatif):")||""});await refreshCouponAdmin();},compBox);btn("Kòmanse reset koupon tout kliyan yo",async()=>{if(!confirm("ATANSYON: sa ap retire tout koupon kliyan yo. Prim yo dwe deja peye."))return;await call("/admin/coupon-market",{action:"reset",reason:prompt("Rezon (fakiltatif):")||""});let done=false,processed=0;while(!done){const x=await call("/admin/coupon-market",{action:"resetBatch"});done=!!x.data?.done;processed+=x.data?.processed||0;}alert(`Reset fini. ${processed} kont trete.`);await refreshCouponAdmin();},compBox);}
-    if(d.status==="ready")btn("Relanse konpetisyon an",async()=>{if(!confirm("Louvri yon nouvo konpetisyon koupon?"))return;await call("/admin/coupon-market",{action:"start",reason:prompt("Rezon (fakiltatif):")||""});await refreshCouponAdmin();},compBox);
+    if(d.status==="stopped"){btn("Peye tout prim ki poko peye",async()=>{if(!confirm("Transfere tout prim ki poko peye sou balans nòmal ganyan yo?"))return;await call("/admin/coupon-market",{action:"payAll",reason:prompt("Rezon (fakiltatif):")||""});await refreshCouponAdmin();},compBox);btn("Transfere rès fon prim ki pa gen gayan bay LABEA",async()=>{if(!confirm("Rès fon prim yo ap ale sou balans sistèm LABEA."))return;await call("/admin/coupon-market",{action:"sweepRemainder",reason:prompt("Rezon (fakiltatif):")||""});await refreshCouponAdmin();},compBox);btn("Kòmanse reset koupon tout kliyan yo",async()=>{if(!confirm("Attention : les compteurs du nouveau concours seront remis à zéro. Les coupons déjà détenus seront conservés. Les prix doivent être payés."))return;await call("/admin/coupon-market",{action:"reset",reason:prompt("Rezon (fakiltatif):")||""});let done=false,processed=0;while(!done){const x=await call("/admin/coupon-market",{action:"resetBatch"});done=!!x.data?.done;processed+=x.data?.processed||0;}alert(`Reset fini. ${processed} kont trete.`);await refreshCouponAdmin();},compBox);}
+    if(d.status==="ready")btn("Ouvrir les achats et les ventes de coupons",async()=>{if(!confirm("Louvri yon nouvo konpetisyon koupon?"))return;await call("/admin/coupon-market",{action:"start",reason:prompt("Rezon (fakiltatif):")||""});await refreshCouponAdmin();},compBox);
   }
   btn("Rafrechi klasman ak prim",refreshCouponAdmin,cm);cm.ontoggle=()=>{if(cm.open)refreshCouponAdmin().catch(e=>alert(e.message));};
 
@@ -742,7 +750,7 @@ async function admin() {
         const type = confirm("OK = regilye 20% · Anile = iregilye 2%") ? "regular" : "irregular";
         const days = prompt(type === "regular" ? "Dire total (jou)" : "Peryòd (7, 15 oswa 30 jou)"), count = type === "regular" ? prompt("Konbyen vèsman?") : 0;
         await call("/admin/loan", { loanId: l.id, approve: true, type, days, count, reason: why() }); await loans(); }, d);
-      btn("Refize", async () => { await call("/admin/loan", { loanId: l.id, approve: false, reason: why() }); await loans(); }, d);
+      btn("Refuser", async () => { await call("/admin/loan", { loanId: l.id, approve: false, reason: why() }); await loans(); }, d);
     }
   });
   const k = section("Limit ak biznis"), ph = input(k, "Telefòn moun lan", "tel");
@@ -807,9 +815,8 @@ A.onAuthStateChanged(auth, async user => {
 
 <script type="module">
 const L={"Konekte":["Se connecter","Log in","Iniciar sesión"],"Enskripsyon":["Inscription","Sign up","Registro"],"Enskri":["S’inscrire","Register","Registrarse"],"Mwen bliye modpas la":["Mot de passe oublié","Forgot password","Olvidé la clave"],"Dekonekte":["Déconnexion","Log out","Salir"],"Aktive notifikasyon":["Activer les notifications","Enable notifications","Activar notificaciones"],"Voye lajan":["Envoyer de l’argent","Send money","Enviar dinero"],"Voye":["Envoyer","Send","Enviar"],"Depo":["Dépôt","Deposit","Depósito"],"Retrè":["Retrait","Withdrawal","Retiro"],"Istorik":["Historique","History","Historial"],"Voye demann":["Envoyer la demande","Send request","Enviar solicitud"],"Lyen peman":["Lien de paiement","Payment link","Enlace de pago"],"Kat LABEACard":["Carte LABEACard","LABEACard","Tarjeta LABEACard"],"Prè":["Prêt","Loan","Préstamo"],"Mande prè":["Demander un prêt","Request a loan","Pedir préstamo"],"Peye":["Payer","Pay","Pagar"],"Imèl":["E-mail","Email","Correo"],"Modpas":["Mot de passe","Password","Contraseña"],"Non konplè":["Nom complet","Full name","Nombre completo"],"Adrès":["Adresse","Address","Dirección"],"Selfi":["Selfie","Selfie","Selfi"],"Foto pyès idantite":["Photo de la pièce d’identité","ID photo","Foto del documento"],"Montan (G)":["Montant (G)","Amount (G)","Monto (G)"]};
-const lang=localStorage.getItem("lang")||"ht", i={fr:0,en:1,es:2}[lang];
-const s=document.createElement("select"); for(const [v,t] of [["ht","Kreyòl"],["fr","Français"],["en","English"],["es","Español"]]) s.add(new Option(t,v));
-s.value=lang; s.onchange=()=>{localStorage.setItem("lang",s.value);location.reload()}; document.body.prepend(s);
+const lang="fr", i=0;
+
 function tr(){const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let n;while((n=w.nextNode())){const k=n.nodeValue.trim();if(L[k]&&n.parentNode.tagName!=="SCRIPT")n.nodeValue=L[k][i]}
 for(const e of document.querySelectorAll("input[placeholder]"))if(L[e.placeholder])e.placeholder=L[e.placeholder][i]}
 if(i!==undefined){tr();new MutationObserver(tr).observe(document.body,{childList:true,subtree:true})}
@@ -1102,7 +1109,7 @@ function directSale(){
     for(const [rows,mine] of [[d.incoming||[],false],[d.outgoing||[],true]])for(const x of rows){const k=el("div","",list);k.className="c";
       el("p",`${mine?"Ou vann bay "+x.buyer:x.seller+" vle vann ou"}: ${x.units} ${x.asset} · ${x.price} G`,k);
       if(!mine)btn("Konfime acha a",async()=>{if(!confirm(`Peye ${x.price} G + frè?`))return;await call("/coupon/decision",{saleId:x.id,accept:true});await load()},k);
-      btn(mine?"Anile":"Refize",async()=>{await call("/coupon/decision",{saleId:x.id,accept:false});await load()},k)}};
+      btn(mine?"Anile":"Refuser",async()=>{await call("/coupon/decision",{saleId:x.id,accept:false});await load()},k)}};
   btn("Voye demann vant",async()=>{if(!Number.isInteger(Number(n.value))||Number(n.value)<1)throw Error("Mete yon nonb antye.");
     await call("/coupon/offer",{asset:asset.value,units:n.value,buyerPhone:to.value});alert("Demann lan ale.");await load()},s);
   btn("Gade demann yo",load,s);
@@ -1173,7 +1180,16 @@ function manage(root){
     btn("Demann prè",async()=>{const x=(await call("/app/loans",{app})).data;list.replaceChildren();if(!x.length)el("p","Pa gen demann prè.",list);
       for(const l of x){const k=el("div","",list);k.className="c";el("p",`${l.name} · ${l.amount} G`,k);
         btn("Apwouve",async()=>{const regular=confirm("OK = regilye 20% · Anile = iregilye 2%");const days=ask(regular?"Dire total (jou)":"Peryòd (7, 15, 30)"),count=regular?ask("Konbyen vèsman?"):0;await go("/app/loan",{loanId:l.id,approve:true,type:regular?"regular":"irregular",days,count});k.remove()},k);
-        btn("Refize",async()=>{await go("/app/loan",{loanId:l.id,approve:false});k.remove()},k)}},box);
+        btn("Refuser",async()=>{await go("/app/loan",{loanId:l.id,approve:false});k.remove()},k)}},box);
+    btn("Demandes de dépôt et de retrait",async()=>{
+      const x=(await call("/app/cash-requests",{app})).data||[];list.replaceChildren();
+      if(!x.length)el("p","Aucune demande en attente.",list);
+      for(const r of x){const k=el("div","",list);k.className="c";
+        el("p",`${r.name} · ${r.phone} · ${r.kind==="deposit"?"Dépôt":"Retrait"} · ${r.amount} G · ${r.method}`,k);
+        btn("Approuver",async()=>{if(!confirm("Approuver cette opération ?"))return;await go("/app/cash-decision",{opId:r.id,approve:true});k.remove()},k);
+        btn("Refuser",async()=>{if(!confirm("Refuser cette demande ?"))return;await go("/app/cash-decision",{opId:r.id,approve:false});k.remove()},k);
+      }
+    },box);
     const tel=input(box,"Telefòn kliyan an","tel");
     for(const [l,k] of [["Limit prè","maxLoan"],["Limit kat 30 jou","cardLimit"]])btn(l,async()=>go("/app/limits",{phone:phoneOf(tel.value),[k]:ask(l+" (G)")}),box);
     btn("Fè l biznis (kat)",async()=>go("/app/limits",{phone:phoneOf(tel.value),merchant:true}),box);
