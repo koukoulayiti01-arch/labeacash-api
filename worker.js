@@ -1354,13 +1354,20 @@ export default {
         if (/^\/(admin|app)\//.test(path)) t.set("lc_log/a_" + id, { action: path + (b.col ? " " + b.col : "") + (b.amount ? " " + b.amount : ""), reason: String(b.reason || ""), uid: String(b.uid || b.agentUid || b.docId || ""), by: me.email, at: now() });
         return out;
       });
-      if (["/coupon/order", "/admin/cash", "/admin/balance", "/transfer", "/agent/deposit"].includes(path)) {
+      if (["/coupon/order", "/admin/cash", "/admin/balance", "/transfer", "/agent/deposit", "/app/credit"].includes(path)) {
         // Re-match otomatik lè lajan antre. Yon dezyèm pasaj apre commit la garanti de òf ki rive prèske ansanm jwenn youn lòt.
         try {
-          const extra = await atomic(env, async t => {
+          // Re-match la fèt nan app moun ki resevwa lajan an
+          let scope = env;
+          const who = path === "/coupon/order" ? null : b.clientUid || b.toUid || b.uid;
+          if (who) {
+            const [r] = await fs(env, DB + ":batchGet", { documents: [`${DB}/lc_users/${who}`] });
+            scope = { ...env, APP: r.found ? plain(r.found.fields).app || "" : "" };
+          }
+          const extra = await atomic(scope, async t => {
             if ((await market(t)).status !== "active") return { messages: [], matched: 0 };
-            const orders = await queryOrderBook(env, 500);
-            return matchCouponOrders(t, env, orders, id + "_retry");
+            const orders = await queryOrderBook(scope, 500);
+            return matchCouponOrders(t, scope, orders, id + "_retry");
           });
           msgs = [...msgs, ...extra.messages];
           if (extra.matched && path === "/coupon/order") b._data = { matched: (b._data?.matched || 0) + extra.matched, message: `Sistèm nan egzekite ${(b._data?.matched || 0) + extra.matched} match otomatik.` };
