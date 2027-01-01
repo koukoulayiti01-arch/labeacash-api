@@ -68,22 +68,23 @@ async function atomic(env, work) {
     const t = {
       async get(p) {
         if (!(p in docs)) {
-          const [r] = await fs(env, DB + ":batchGet", { documents: [`${DB}/${p}`], transaction });
+          const [r] = await fs(env, DB + ":batchGet", { documents: [`${DB}/${scopePath(env, p)}`], transaction });
           docs[p] = r.found ? plain(r.found.fields) : null;
         }
         return docs[p];
       },
-      del(p) { docs[p] = null; writes.set(p, { delete: `${DB}/${p}` }); },
+      del(p) { docs[p] = null; writes.set(p, { delete: `${DB}/${scopePath(env, p)}` }); },
       async load(paths) {
         const want = [...new Set(paths)].filter(p => !(p in docs));
         if (!want.length) return;
-        const r = await fs(env, DB + ":batchGet", { documents: want.map(p => `${DB}/${p}`), transaction });
-        for (const x of r) { const name = x.found?.name || x.missing; if (name) docs[name.split("/documents/")[1]] = x.found ? plain(x.found.fields) : null; }
+        const r = await fs(env, DB + ":batchGet", { documents: want.map(p => `${DB}/${scopePath(env, p)}`), transaction });
+        for (const x of r) { const name = x.found?.name || x.missing; if (name) docs[name.split("/documents/")[1].replace("__" + env.APP, "")] = x.found ? plain(x.found.fields) : null; }
       },
       set(p, data) {
+        if (env.APP && /^lc_(coupon_orders|sales)\//.test(p) && (data.uid || data.sellerUid)) data = { ...data, app: env.APP };
         docs[p] = { ...(docs[p] || {}), ...data };
         // Yon sèl write pa dokiman, menm lè plizyè balans/champ chanje ansanm.
-        writes.set(p, { update: { name: `${DB}/${p}`, fields: fields(docs[p]) }, updateMask: { fieldPaths: Object.keys(docs[p]) } });
+        writes.set(p, { update: { name: `${DB}/${scopePath(env, p)}`, fields: fields(docs[p]) }, updateMask: { fieldPaths: Object.keys(docs[p]) } });
       }
     };
     const out = await work(t);
@@ -313,16 +314,18 @@ const fresh = me => must(Date.now() / 1000 - me.authTime < 120, "Antre modpas ou
 const doc = async (t, p) => need(await t.get(p), "Dosye a pa jwenn.");
 const log = (t, id, me, action, reason = "", uid = "") => t.set("lc_log/" + id, { action, reason: String(reason || "").slice(0, 500), uid, by: me.email, at: now() });
 async function query(env, coll, field, op, value, limit = 200) {
-  const r = await fs(env, DB + ":runQuery", { structuredQuery: { from: [{ collectionId: coll }], limit,
+  const scoped = env.APP !== undefined && (coll === "lc_coupon_orders" || coll === "lc_sales" || (coll === "lc_users" && /^(c_|bought_)/.test(field)));
+  const r = await fs(env, DB + ":runQuery", { structuredQuery: { from: [{ collectionId: coll }], limit: scoped ? 1000 : limit,
     where: { fieldFilter: { field: { fieldPath: field }, op, value: val(value) } } } });
-  return r.filter(x => x.document).map(x => ({ path: x.document.name.split("/documents/")[1], ...plain(x.document.fields) }));
+  const out = r.filter(x => x.document).map(x => ({ path: x.document.name.split("/documents/")[1], ...plain(x.document.fields) }));
+  return scoped ? out.filter(x => sameApp(env, x)).slice(0, limit) : out;
 }
 async function queryOrderBook(env, limit = 500) {
   try {
     const r = await fs(env, DB + ":runQuery", { structuredQuery: { from: [{ collectionId: "lc_coupon_orders" }], limit,
       where: { fieldFilter: { field: { fieldPath: "status" }, op: "EQUAL", value: val("open") } },
       orderBy: [{ field: { fieldPath: "createdAt" }, direction: "ASCENDING" }] } });
-    return r.filter(x => x.document).map(x => ({ path: x.document.name.split("/documents/")[1], ...plain(x.document.fields) }));
+    return r.filter(x => x.document).map(x => ({ path: x.document.name.split("/documents/")[1], ...plain(x.document.fields) })).filter(x => env.APP === undefined || sameApp(env, x));
   } catch (e) {
     // Si Firestore mande yon endèks konpoze, nou toujou ka sèvi ak lis la epi klase l sou Worker la.
     return (await query(env, "lc_coupon_orders", "status", "EQUAL", "open", limit))
@@ -338,7 +341,7 @@ async function repay(t, l, amount) {
   const principal = l.type === "regular" ? Math.round(main * l.principal / l.total) : main;
   const gain = pay - principal, lab = Math.round(gain * 0.1);
   add(t, "lc_users/" + l.uid, u, "balance", -pay);
-  await wallet(t, "micro", principal); await wallet(t, "labea", lab); await wallet(t, "koukoul", gain - lab);
+  await wallet(t, microId(u.app), principal); await wallet(t, "labea", lab); await wallet(t, u.app ? microId(u.app) : "koukoul", gain - lab);
   l.extra -= extra; l.rest -= main; l.paid += pay;
   if (l.type === "month") add(t, "lc_users/" + l.uid, await user(t, l.uid, false), "cardDebt", -main);
   return pay;
@@ -462,7 +465,7 @@ Object.assign(routes, {
     if (!b.approve) { t.set(p, { status: "refused" }); return [[l.uid, "Demann prè a refize."]]; }
     const days = Number(b.days), regular = b.type === "regular", count = regular ? Number(b.count) : 0;
     must(["regular", "irregular"].includes(b.type) && Number.isInteger(days) && days > 0 && (!regular || (Number.isInteger(count) && count > 0)), "Kalite, dire oswa vèsman pa bon.");
-    await wallet(t, "micro", -l.principal); await bump(t, l.uid, "card", l.principal);
+    await wallet(t, microId((await user(t, l.uid, false)).app), -l.principal); await bump(t, l.uid, "card", l.principal);
     const total = regular ? Math.round(l.principal * 1.2) : l.principal, step = regular ? days / count : days;
     t.set(p, { type: b.type, total, rest: total, extra: 0, paid: 0, step: Math.max(1, Math.round(step)), installment: regular ? Math.ceil(total / count) : 0,
       nextDue: Date.now() + Math.max(1, Math.round(step)) * DAY, end: regular ? Date.now() + days * DAY : 0, penalized: false, status: "open" });
@@ -484,7 +487,7 @@ Object.assign(routes, {
     must((u.cardDebt || 0) + credit <= (u.cardLimit || 0), "Limit kat la pa sifi.");
     add(t, "lc_users/" + me.uid, u, "card", -fromLoan);
     if (credit) {
-      await wallet(t, "micro", -credit); await bump(t, me.uid, "cardDebt", credit);
+      await wallet(t, microId(u.app), -credit); await bump(t, me.uid, "cardDebt", credit);
       t.set("lc_loans/" + id, { uid: me.uid, type: "month", principal: credit, total: credit, rest: credit, extra: 0, paid: 0, step: 30, installment: 0,
         nextDue: Date.now() + 30 * DAY, end: Date.now() + 30 * DAY, penalized: false, status: "open" });
     }
@@ -567,11 +570,14 @@ async function daily(env) {
 // ===== Mache koupon, klasman, prim, mesaj =====
 const ASSETS = ["or", "diamant", "univers", "multivers"], PCT = [20, 15, 10, 10, 10, 10, 10, 5, 5, 5];
 const market = async t => ({ status: "ready", winners: "[]", ...(await t.get("lc_market/state")) });
+// Konte acha yo separe pa app; kontè LABEACASH istorik la rete san suffix.
+const boughtField = (env, asset) => "bought_" + asset + (env.APP ? "__" + env.APP : "");
 const assetOf = a => { must(ASSETS.includes(a), "Koupon pa bon."); return a; };
 async function ranking(env, a) {
   // Achte yo konte pou tout konpetisyon an, menm si kliyan an revann koupon yo.
-  const users = await query(env, "lc_users", "bought_" + a, "GREATER_THAN", 0, 1000);
-  const totals = new Map(users.map(u => [u.path, { uid: u.path.split("/")[1], name: u.name, total: u["bought_" + a] || 0 }]));
+  const field = boughtField(env, a);
+  const users = await query(env, "lc_users", field, "GREATER_THAN", 0, 1000);
+  const totals = new Map(users.map(u => [u.path, { uid: u.path.split("/")[1], name: u.name, total: u[field] || 0 }]));
   // Rekipere ansyen vant dirèk ki te deja konfime yo; nouvo tranzaksyon yo itilize bought_<asset>.
   const legacy = await query(env, "lc_sales", "status", "EQUAL", "done", 1000);
   for (const sale of legacy) if (!sale.rankCounted && sale.asset === a && sale.buyerUid && sale.units > 0) {
@@ -583,7 +589,7 @@ async function ranking(env, a) {
     .map((u, i) => ({ rank: i + 1, uid: u.uid, name: u.name, coupons: u.total / 100 }));
 }
 // reservedSeller = koupon vandè a te deja rezève lè li te poste òf la.
-async function couponSale(t, buyer, seller, asset, units, price, id, state, reservedSeller) {
+async function couponSale(t, buyer, seller, asset, units, price, id, state, reservedSeller, env) {
   const m = state || await market(t), cfg = await t.get("lc_config/fees");
   const fee = Number.isInteger(cfg?.couponMarketValue) ? await feeOf(t, "couponMarket", price) : 0;
   const lab = Math.round(fee / 2);
@@ -592,7 +598,7 @@ async function couponSale(t, buyer, seller, asset, units, price, id, state, rese
   if (!reservedSeller) await bump(t, seller, "c_" + asset, -units);
   // Achtè a resevwa 4x koupon, men klasman an konte kantite li te achte/paye a, pa bonis 4x la.
   await bump(t, buyer, "c_" + asset, units * 4);
-  await bump(t, buyer, "bought_" + asset, units);
+  await bump(t, buyer, boughtField(env, asset), units);
   // 50% LABEA, 50% fon prim. Referan achtè a touche mwatye pati LABEA a.
   const ref = (await t.get("lc_users/" + buyer)).referralUid;
   const bonus = ref && (await t.get("lc_users/" + ref)) ? Math.floor(lab / 2) : 0;
@@ -615,8 +621,11 @@ async function matchCouponOrders(t, env, orders, requestId) {
       let buy = await t.get(bm.path);
       if (!buy || buy.status !== "open" || buy.remaining <= 0) continue;
       if (sell.uid === buy.uid || sell.asset !== buy.asset || sell.pricePerUnit !== buy.pricePerUnit) continue;
+      // Yon match pa janm travèse limit de app, menm si yon ansyen òf pa gen app li.
+      if ((sell.app || "") !== (env.APP || "") || (buy.app || "") !== (env.APP || "")) continue;
       const buyer = await t.get("lc_users/" + buy.uid), sellerUser = await t.get("lc_users/" + sell.uid);
       if (!buyer || buyer.status !== "active" || !sellerUser || sellerUser.status !== "active") continue;
+      if ((buyer.app || "") !== (env.APP || "") || (sellerUser.app || "") !== (env.APP || "")) continue;
       let units = Math.min(sell.remaining, buy.remaining);
       // Si balans achtè a chanje apre li poste, nou limite match la ak sa li ka peye kounye a.
       let lo = 0, hi = units;
@@ -630,7 +639,7 @@ async function matchCouponOrders(t, env, orders, requestId) {
       if (!units) continue;
       const price = Math.round(sell.pricePerUnit * units / 100);
       const txid = requestId + "_m" + (++seq);
-      await couponSale(t, buy.uid, sell.uid, sell.asset, units, price, txid, await market(t), true);
+      await couponSale(t, buy.uid, sell.uid, sell.asset, units, price, txid, await market(t), true, env);
       sell.remaining -= units; buy.remaining -= units;
       t.set(sm.path, { remaining: sell.remaining, status: sell.remaining > 0 ? "open" : "closed", updatedAt: now() });
       t.set(bm.path, { remaining: buy.remaining, status: buy.remaining > 0 ? "open" : "closed", updatedAt: now() });
@@ -644,7 +653,7 @@ async function matchCouponOrders(t, env, orders, requestId) {
   return { messages, matched };
 }
 async function cachedRanking(env, a) {
-  const name = `${DB}/lc_cache/rank_${a}`;
+  const name = `${DB}/lc_cache/rank_${a}${env.APP ? "__" + env.APP : ""}`;
   const [r] = await fs(env, DB + ":batchGet", { documents: [name] });
   const c = r.found ? plain(r.found.fields) : null;
   if (c && Date.now() - c.at < 600000) return JSON.parse(c.json);
@@ -653,15 +662,16 @@ async function cachedRanking(env, a) {
   return list;
 }
 async function view(env, me) {
-  const get = async p => { const [r] = await fs(env, DB + ":batchGet", { documents: [`${DB}/${p}`] }); return r.found ? plain(r.found.fields) : {}; };
-  const s = await get("lc_market/state"), prices = await get("lc_config/coupon_prices"), u = await get("lc_users/" + me.uid);
+  const get = async p => { const [r] = await fs(env, DB + ":batchGet", { documents: [`${DB}/${scopePath(env, p)}`] }); return r.found ? plain(r.found.fields) : {}; };
+  const [s, prices, u] = await Promise.all([get("lc_market/state"), get("lc_config/coupon_prices"), get("lc_users/" + me.uid)]);
+  const ranks = await Promise.all(ASSETS.map(a => cachedRanking(env, a))), prizes = await Promise.all(ASSETS.map(a => get("lc_config/coupon_prize_" + a)));
   const winners = JSON.parse(s.winners || "[]"), out = { status: s.status || "ready", prices, pools: {}, owned: {}, leaderboards: {}, prizes: {}, winners: winners.map(w => ({ ...w, prize: w.prize / 100 })) };
   for (const a of ASSETS) {
-    const list = await cachedRanking(env, a), pool = s["pool_" + a] || 0;
+    const list = ranks[ASSETS.indexOf(a)], pool = s["pool_" + a] || 0;
     out.pools[a] = pool;
     const myPurchases = list.find(x => x.uid === me.uid)?.coupons || 0;
     out.owned[a] = { count: (u["c_" + a] || 0) / 100, value: Math.round((u["c_" + a] || 0) / 100 * (prices[a] || 0)), bought: myPurchases };
-    out.prizes[a] = await get("lc_config/coupon_prize_" + a);
+    out.prizes[a] = prizes[ASSETS.indexOf(a)];
     const closed = winners.filter(w => w.asset === a);
     const val$ = (x, i) => ({ value: Math.round(x.coupons * (prices[a] || 0)), prize: i < 10 ? Math.floor(pool * PCT[i] / 100) : 0 });
     out.leaderboards[a] = { general: list.map(({ uid, ...x }, i) => ({ ...x, ...val$(x, i) })),
@@ -698,9 +708,9 @@ Object.assign(routes, {
     b._data = { matched: result.matched, message: result.matched ? `Sistèm nan egzekite ${result.matched} match otomatik.` : "Òf ou anrejistre; sistèm nan ap matche li lè gen yon òf ki koresponn." };
     return result.messages;
   },
-  async "/coupon/order/cancel"(t, me, b) {
+  async "/coupon/order/cancel"(t, me, b, id, env) {
     const p = "lc_coupon_orders/" + safe(b.orderId), o = await doc(t, p);
-    must(o.uid === me.uid && o.status === "open", "Ou pa ka anile òf sa a.");
+    must(o.uid === me.uid && o.status === "open" && (o.app || "") === (env.APP || ""), "Ou pa ka anile òf sa a.");
     if (o.side === "sell" && o.remaining > 0) await bump(t, me.uid, "c_" + o.asset, o.remaining);
     t.set(p, { status: "cancelled", remaining: 0, updatedAt: now() });
     return [[me.uid, "Òf mache koupon ou anile; koupon ki pa t vann yo retounen nan balans koupon ou."]];
@@ -711,15 +721,16 @@ Object.assign(routes, {
     b._data = { matched: result.matched, message: result.matched ? `Sistèm nan egzekite ${result.matched} match.` : "Pa gen nouvo match ki koresponn kounye a." };
     return result.messages;
   },
-  async "/coupon/offer"() { throw new Fail("Mache koupon an otomatik kounye a. Poste yon òf nan /coupon/order.", 410); },
-  async "/coupon/decision"(t, me, b, id) {
+  async "/coupon/decision"(t, me, b, id, env) {
     const p = "lc_sales/" + safe(b.saleId), s = await doc(t, p);
-    must(s.status === "pending", "Deja trete.");
+    must(s.status === "pending" && (s.app || "") === (env.APP || ""), "Demann sa a pa nan konpetisyon app ou a oswa li deja trete.");
     must(me.uid === s.buyerUid || (!b.accept && me.uid === s.sellerUid), "Ou pa otorize.", 403);
+    const buyer = await user(t, s.buyerUid, false), seller = await user(t, s.sellerUid, false);
+    must((buyer.app || "") === (env.APP || "") && (seller.app || "") === (env.APP || ""), "Achtè ak vandè dwe toujou nan menm app la.", 403);
     if (!b.accept) { await bump(t, s.sellerUid, "c_" + s.asset, s.units); t.set(p, { status: "refused" }); return [[s.sellerUid, "Vant koupon an anile."]]; }
     const m = await market(t); must(m.status === "active", "Konpetisyon an fèmen.");
     await user(t, me.uid); await user(t, s.sellerUid);
-    const fee = await couponSale(t, me.uid, s.sellerUid, s.asset, s.units, s.price, id, m, true);
+    const fee = await couponSale(t, me.uid, s.sellerUid, s.asset, s.units, s.price, id, m, true, env);
     t.set(p, { status: "done", rankCounted: true });
     return [[me.uid, "Acha koupon konfime."], [s.sellerUid, `Koupon ou vann: ${G(s.price)}.`]];
   },
@@ -761,7 +772,7 @@ Object.assign(routes, {
       saveWinners();
     } else if (b.action === "sweepRemainder") {
       must(m.status === "stopped" && !unpaid.length, "Peye tout prim yo anvan.");
-      await wallet(t, "labea", ASSETS.reduce((n, a) => n + (m["pool_" + a] || 0), 0));
+      await wallet(t, env.APP ? microId(env.APP) : "labea", ASSETS.reduce((n, a) => n + (m["pool_" + a] || 0), 0));
       save(Object.fromEntries(ASSETS.map(a => ["pool_" + a, 0])));
     } else if (b.action === "reset") {
       must(m.status === "stopped" && !unpaid.length && ASSETS.every(a => !m["pool_" + a]), "Peye prim yo epi transfere rès la anvan.");
@@ -770,7 +781,7 @@ Object.assign(routes, {
       must(m.status === "resetting", "Reset pa kòmanse.");
       const touched = new Map();
       for (const a of ASSETS) {
-        for (const field of ["c_" + a, "bought_" + a]) {
+        for (const field of ["c_" + a, boughtField(env, a)]) {
           for (const u of await query(env, "lc_users", field, "GREATER_THAN", 0, 40)) {
             const d = touched.get(u.path) || {}; d[field] = 0; touched.set(u.path, d);
           }
@@ -820,19 +831,20 @@ Object.assign(routes, {
 });
 
 // ===== Klonaj: apps lòt Mikwokredi =====
-const APP_ALLOWED = ["/transfer", "/confirm", "/token", "/profile/photo", "/agent/deposit", "/agent/withdraw", "/boss/reserve", "/boss/nominate", "/agent/apply-boss", "/report", "/request/create"];
+const APP_ALLOWED = ["/transfer", "/confirm", "/token", "/profile/photo", "/agent/deposit", "/agent/withdraw", "/boss/reserve", "/boss/nominate", "/agent/apply-boss", "/report", "/request/create", "/loan/request", "/loan/pay", "/card/pay", "/app/members", "/coupon/order", "/coupon/order/cancel", "/coupon/match", "/coupon/offer", "/coupon/decision", "/coupon/market"];
 const microId = app => app ? "micro_app_" + app : "micro";
 const monthsAfter = (anchor, n) => { const d = new Date(anchor), day = d.getUTCDate(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + n);
   d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate())); return d.getTime(); };
 const csv = s => (s || "").split(",").filter(Boolean);
 async function getApp(t, slug, active = true) {
   const a = await doc(t, "lc_apps/" + safe(slug));
+  must(!active || !a.blocked, "App sa a bloke.", 403);
   must(!active || Date.now() < a.paidUntil, "Abònman app sa a ekspire.", 402);
   return a;
 }
 async function ownApp(t, me, slug, active = true) {
   const a = await getApp(t, slug, active);
-  must(csv(a.roots).includes(me.uid), "Ou pa Root app sa a.", 403);
+  must(me.root || csv(a.roots).includes(me.uid), "Ou pa Root app sa a.", 403);
   return a;
 }
 // Frè transfè ki touche yon app: 40% LABEA, 60% Mikwokredi (50/50 si 2 app alye)
@@ -845,7 +857,7 @@ async function appShare(t, fee, from, to) {
 async function appList(env, me) {
   const apps = await query(env, "lc_apps", "status", "EQUAL", "active", 200);
   const slug = a => a.path.split("/")[1];
-  const mine = apps.filter(a => csv(a.roots).includes(me.uid));
+  const mine = apps.filter(a => me.root || csv(a.roots).includes(me.uid));
   const paths = ["lc_config/clone", ...mine.map(a => "lc_system/" + microId(slug(a)))];
   const r = await fs(env, DB + ":batchGet", { documents: paths.map(p => `${DB}/${p}`) });
   const d = Object.fromEntries(r.filter(x => x.found).map(x => [x.found.name.split("/documents/")[1], plain(x.found.fields)]));
@@ -1124,6 +1136,94 @@ Object.assign(routes, {
   }
 });
 
+// ===== App klone: prè, limit, kontak, manm, kontwòl Root LABEACash =====
+Object.assign(routes, {
+  async "/app/loans"(t, me, b, id, env) {
+    await ownApp(t, me, b.app);
+    const out = [];
+    for (const x of await query(env, "lc_loans", "status", "EQUAL", "requested", 20)) {
+      const u = await t.get("lc_users/" + x.uid);
+      if (u?.app === b.app) out.push({ id: x.path.split("/")[1], name: u.name, amount: x.principal / 100 });
+    }
+    b._data = out; return [];
+  },
+  async "/app/loan"(t, me, b, id) { // menm règ ak LABEACash, lajan an soti sou Mikwokredi app la
+    await ownApp(t, me, b.app);
+    const l = await doc(t, "lc_loans/" + safe(b.loanId)); await member(t, b.app, l.uid);
+    return routes["/admin/loan"](t, me, { ...b, reason: b.reason || "Desizyon Root app" }, id);
+  },
+  async "/app/limits"(t, me, b) {
+    await ownApp(t, me, b.app); const u = await member(t, b.app, b.uid);
+    const d = {};
+    for (const k of ["maxLoan", "cardLimit"]) if (b[k] !== undefined && b[k] !== "") { d[k] = Math.round(Number(b[k]) * 100); must(d[k] >= 0, "Limit pa bon."); }
+    if (b.merchant !== undefined) d.merchant = !!b.merchant;
+    if (b.cardBlocked !== undefined) d.cardBlocked = !!b.cardBlocked;
+    must(Object.keys(d).length, "Pa gen chanjman.");
+    t.set("lc_users/" + b.uid, d); return [];
+  },
+  async "/app/contact"(t, me, b) {
+    await ownApp(t, me, b.app);
+    const c = v => String(v || "").trim().slice(0, 160);
+    t.set("lc_apps/" + b.app, { phone: c(b.telephone), email: c(b.email), address: c(b.address) }); return [];
+  },
+  async "/app/members"(t, me, b, id, env) { // manm yo wè kantite a sèlman; Root yo wè lis la
+    const mine = await t.get("lc_users/" + me.uid), a = await getApp(t, b.app, false);
+    const root = me.root || csv(a.roots).includes(me.uid);
+    must(root || mine?.app === b.app, "Ou pa otorize.", 403);
+    const list = await query(env, "lc_users", "app", "EQUAL", safe(b.app), 500);
+    b._data = { count: list.length, users: root ? list.map(u => ({ name: u.name, phone: u.phone, status: u.status, role: u.role })) : [] };
+    return [];
+  },
+  async "/admin/app"(t, me, b, id, env) {
+    await getApp(t, b.app, false);
+    const p = "lc_apps/" + b.app;
+    if (b.action === "rename") t.set(p, { name: need(String(b.name || "").trim().slice(0, 40), "Non an manke.") });
+    else if (b.action === "block" || b.action === "unblock") t.set(p, { blocked: b.action === "block" });
+    else if (b.action === "delete") {
+      must(!(await query(env, "lc_users", "app", "EQUAL", safe(b.app), 1)).length, "Deplase kliyan yo anvan.");
+      must(!((await t.get("lc_system/" + microId(b.app)))?.balance), "Mikwokredi app la poko vid.");
+      t.set(p, { status: "deleted", paidUntil: 0 });
+    } else must(false, "Aksyon pa bon.");
+    return [];
+  },
+  async "/admin/app-ticker"(t, me, b, id) { // bandeau LABEACash anba paj tout app yo
+    if (b.messageId) t.del("lc_public_messages/" + safe(b.messageId));
+    else t.set("lc_public_messages/" + id, { app: "_all", on: true, text: need(String(b.text || "").trim().slice(0, 220), "Ekri mesaj la.") });
+    return [];
+  }
+});
+
+// ===== Konpetisyon koupon apa pou chak app (env.APP di ki app) =====
+const scopePath = (env, p) => env.APP && /^lc_(market\/state|config\/coupon_(prices|prize_\w+))$/.test(p) ? p + "__" + env.APP : p;
+const sameApp = (env, x) => (x.app || "") === env.APP;
+Object.assign(routes, {
+  async "/coupon/offer"(t, me, b, id) { // vant dirèk: koupon yo rezève jiskaske achtè a reponn
+    const a = assetOf(b.asset), units = cents(b.units);
+    must(units % 100 === 0, "Mete yon nonb antye.");
+    must((await market(t)).status === "active", "Konpetisyon an poko louvri.");
+    const to = (await t.get("lc_phones/" + String(b.buyerPhone).replace(/\D/g, "").slice(-8)))?.uid;
+    must(to && to !== me.uid, "Achtè a pa bon.");
+    const seller = await user(t, me.uid), buyer = await user(t, to);
+    must((buyer.app || "") === (seller.app || ""), "Achtè a dwe nan menm app ak ou.", 403);
+    const price = Math.round(((await t.get("lc_config/coupon_prices"))?.[a] || 0) * units / 100);
+    must(price > 0, "Admin poko fikse pri a.");
+    await bump(t, me.uid, "c_" + a, -units);
+    t.set("lc_sales/" + id, { sellerUid: me.uid, buyerUid: to, sellerName: seller.name, buyerName: buyer.name, asset: a, units, price, status: "pending" });
+    return [[to, "Ou gen yon demann acha koupon pou konfime."]];
+  },
+  async "/app/coupon-admin"(t, me, b, id, env) {
+    await ownApp(t, me, b.app);
+    must(env.APP === b.app, "App pa bon.");
+    b.reason = b.reason || "Root app";
+    if (b.sub === "view") { b._data = await view(env, me); return []; }
+    if (b.sub === "market") return routes["/admin/coupon-market"](t, me, b, id, env);
+    if (b.sub === "prize") return routes["/admin/coupon-prize"](t, me, b, id, env);
+    must(b.sub === "modify" && ["add", "remove"].includes(b.op), "Aksyon pa bon.");
+    await member(t, b.app, b.uid);
+    return routes["/admin/coupon"](t, me, b, id, env);
+  }
+});
+
 async function notify(env, list) {
   const todo = list.filter(x => x[0]).slice(0, 35);
   if (!todo.length) return;
@@ -1208,10 +1308,10 @@ export default {
       if (req.method === "GET" && path === "/public/app") {
         const [r] = await fs(env, DB + ":batchGet", { documents: [`${DB}/lc_apps/${safe(new URL(req.url).searchParams.get("slug"))}`] });
         const a = r.found ? plain(r.found.fields) : null;
-        return reply({ ok: true, data: a ? { name: a.name, logo: a.logo || "" } : null });
+        return reply({ ok: true, data: a ? { name: a.name, logo: a.logo || "", phone: a.phone || "", email: a.email || "", address: a.address || "" } : null });
       }
       if (req.method === "GET" && path === "/public/messages") return reply({ ok: true, data: (await query(env, "lc_public_messages", "on", "EQUAL", true, 100)).filter(x => (x.app || "") === (new URL(req.url).searchParams.get("app") || "")).map(x => ({ text: x.text })) });
-      if (req.method === "GET") return reply({ ok: true, version: "labeacash-v3" });
+      if (req.method === "GET") return reply({ ok: true, version: "labeacash-v3.2-coupon-isolation" });
       if (req.method === "POST" && path === "/archive") { // rechèch nan achiv
         const a = await req.json();
         const c = await (await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST",
@@ -1227,6 +1327,13 @@ export default {
       const b = await req.json();
       must(/^[\w-]{8,64}$/.test(b.requestId), "requestId obligatwa.");
       const id = me.uid + "_" + b.requestId;
+      let APP = "";
+      if (path.startsWith("/app/coupon")) APP = safe(b.app);
+      else if (/^\/(coupon|market)\//.test(path)) {
+        const [r] = await fs(env, DB + ":batchGet", { documents: [`${DB}/lc_users/${me.uid}`] });
+        APP = r.found ? plain(r.found.fields).app || "" : "";
+      }
+      env = { ...env, APP };
       if (path === "/app/list") return reply({ ok: true, data: await appList(env, me) });
       if (path === "/market/list") return reply({ ok: true, data: await marketList(env, me) });
       if (path === "/coupon/market") return reply({ ok: true, data: await view(env, me) });
